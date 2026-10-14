@@ -26,7 +26,7 @@ import asyncpg
 # Add parent directory to sys.path to access bot config
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from bot.config import DATABASE_URL
-from bot.database import init_db, get_db_connection_params
+from bot.database import init_db
 
 # Order of tables to respect foreign keys during import and deletion
 TABLES_ORDER = [

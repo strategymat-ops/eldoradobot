@@ -1,12 +1,48 @@
+import asyncio
+import logging
 import asyncpg
 from datetime import datetime, date, timedelta
-from bot.config import DATABASE_URL, BEP20_USDT_WALLET, ERC20_USDT_WALLET
+from bot.config import DATABASE_URL, BEP20_USDT_WALLET, ERC20_USDT_WALLET, get_db_ssl_context
+
+logger = logging.getLogger(__name__)
 
 pool = None
 
 async def init_db():
     global pool
-    pool = await asyncpg.create_pool(DATABASE_URL)
+    ssl_ctx = get_db_ssl_context()
+    logger.info("Initializing database pool (SSL=%s)...", ssl_ctx is not None)
+    
+    last_err = None
+    for attempt in range(1, 6):
+        try:
+            if ssl_ctx:
+                pool = await asyncpg.create_pool(
+                    DATABASE_URL,
+                    ssl=ssl_ctx,
+                    min_size=1,
+                    max_size=5,
+                    timeout=25.0,
+                    command_timeout=30.0
+                )
+            else:
+                pool = await asyncpg.create_pool(
+                    DATABASE_URL,
+                    min_size=1,
+                    max_size=5,
+                    timeout=25.0,
+                    command_timeout=30.0
+                )
+            logger.info("Database pool established successfully on attempt %d", attempt)
+            break
+        except Exception as e:
+            last_err = e
+            logger.warning("DB connection attempt %d failed: %s. Retrying in 2s...", attempt, e)
+            await asyncio.sleep(2)
+    else:
+        logger.critical("Could not connect to database after 5 attempts: %s", last_err)
+        raise last_err
+
     async with pool.acquire() as db:
         await db.execute("""
             CREATE TABLE IF NOT EXISTS users (

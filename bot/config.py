@@ -10,20 +10,37 @@ ERC20_USDT_WALLET = os.getenv("ERC20_USDT_WALLET", "0x67D77acC6B3eD3790B4B72c4C0
 BEP20_USDT_WALLET = os.getenv("BEP20_USDT_WALLET", ERC20_USDT_WALLET).strip()
 CRYPTO_WALLET = os.getenv("CRYPTO_WALLET", BEP20_USDT_WALLET).strip()
 
+import ssl
+
+RAW_DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+
 def _sanitize_db_url(url: str) -> str:
     if not url:
         return ""
     url = url.strip()
     try:
         parsed = urllib.parse.urlparse(url)
-        if not parsed.query:
-            return url
-        q = urllib.parse.parse_qs(parsed.query)
-        # asyncpg does not support channel_binding
-        q.pop('channel_binding', None)
-        new_query = urllib.parse.urlencode({k: v[0] for k, v in q.items()})
-        return parsed._replace(query=new_query).geturl()
+        # Strip query parameters (like ?sslmode=require&channel_binding=require)
+        # so asyncpg does not conflict when explicit SSL context is passed
+        return parsed._replace(query="").geturl()
     except Exception:
         return url
 
-DATABASE_URL = _sanitize_db_url(os.getenv("DATABASE_URL", ""))
+DATABASE_URL = _sanitize_db_url(RAW_DATABASE_URL)
+
+def get_db_ssl_context(url: str = None):
+    """Return configured SSLContext for Neon or remote cloud PostgreSQL."""
+    target = (url or RAW_DATABASE_URL or DATABASE_URL).lower()
+    if not target:
+        return None
+    if any(k in target for k in ["neon.tech", "supabase", "aws", "render.com", "sslmode", "require"]):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    if "localhost" not in target and "127.0.0.1" not in target and "." in target:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    return None
