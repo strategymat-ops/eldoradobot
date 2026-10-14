@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: crypto-farm-bot
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    plan: free
+    envVars:
+      - key: PORT
+        value: 8080
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_IDS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: BEP20_USDT_WALLET
+        sync: false
+      - key: ERC20_USDT_WALLET
+        sync: false
+      - key: RENDER_EXTERNAL_URL
+        sync: false

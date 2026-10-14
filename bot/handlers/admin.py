@@ -1,0 +1,1780 @@
+from aiogram import Router, F, Bot
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup, any_state
+from aiogram.filters import StateFilter
+from aiogram.types.input_file import BufferedInputFile
+from aiogram.exceptions import TelegramRetryAfter, TelegramForbiddenError, TelegramBadRequest
+import asyncio
+import time
+import csv
+import io
+from datetime import datetime
+
+from bot import database as db
+from bot.config import ADMIN_IDS
+from bot.keyboards import (
+    admin_package_edit_kb,
+    admin_package_delete_confirm_kb,
+    admin_broadcast_confirm_kb,
+    admin_wallet_network_kb,
+    admin_wallet_manage_kb,
+    admin_wallet_edit_network_kb,
+    payout_registry_actions_kb,
+    admin_panel_kb,
+    admin_packages_kb,
+    admin_purchase_kb,
+    admin_referral_kb,
+    admin_users_nav_kb,
+    admin_wallets_kb,
+    payout_run_kb,
+    reset_confirm_kb,
+)
+from bot.locales import get_text
+from bot.services.payments import activate_purchase
+from bot.utils import format_dt, html_escape, is_erc20_wallet, is_evm_wallet, get_explorer_tx_url, format_display_id
+
+router = Router()
+
+
+class BroadcastStates(StatesGroup):
+    waiting_message = State()
+    waiting_confirm = State()
+
+
+class PackageEditStates(StatesGroup):
+    waiting_value = State()
+
+
+class PackageAddStates(StatesGroup):
+    waiting_name = State()
+    waiting_price = State()
+    waiting_duration = State()
+    waiting_daily_percent = State()
+    waiting_referral_percent = State()
+    waiting_desc = State()
+
+
+class WalletAddStates(StatesGroup):
+    waiting_network = State()
+    waiting_address = State()
+    waiting_label = State()
+
+
+class WalletEditStates(StatesGroup):
+    waiting_address = State()
+    waiting_label = State()
+
+
+class BackupImportStates(StatesGroup):
+    waiting_file = State()
+
+
+class ReferralEditStates(StatesGroup):
+    waiting_value = State()
+
+
+def is_admin(telegram_id: int) -> bool:
+    return telegram_id in ADMIN_IDS
+
+
+def _format_usdt(value: float) -> str:
+    return f"{value:,.2f}".rstrip("0").rstrip(".")
+
+
+def _build_package_features(package: dict) -> str:
+    price = float(package.get("price") or 0)
+    daily_percent = float(package.get("daily_percent") or 0)
+    referral_percent = float(package.get("referral_percent") or 0)
+    daily_profit = price * daily_percent / 100
+    weekly_profit = daily_profit * 7
+    monthly_profit = daily_profit * 30
+
+    return (
+        f"💰 Пакет: {_format_usdt(price)} USDT\n"
+        "⏱ Срок: ♾ Бессрочно (пожизненный доход)\n"
+        f"📈 Reward-rate: {_format_usdt(daily_percent)}%/день\n"
+        f"🏰 За день: {_format_usdt(daily_profit)} USDT\n"
+        f"🏰 За неделю: {_format_usdt(weekly_profit)} USDT\n"
+        f"🏰 За месяц (30 дн.): {_format_usdt(monthly_profit)} USDT\n"
+        f"🎁 Реферальный бонус: {_format_usdt(referral_percent)}%\n"
+        "📥 Cashout: по субботам"
+    )
+
+
+def _package_admin_text(package: dict, stats: dict | None = None) -> str:
+    status = "🟢 активен" if package.get("is_active") else "⛔ выключен"
+    price = float(package.get("price") or 0)
+    daily_percent = float(package.get("daily_percent") or 0)
+    referral_percent = float(package.get("referral_percent") or 0)
+    sort_order = int(package.get("sort_order") or 0)
+    daily_profit = price * daily_percent / 100
+    weekly_profit = daily_profit * 7
+    monthly_profit = daily_profit * 30
+    annual_profit = daily_profit * 365
+
+    stats_str = ""
+    if stats:
+        stats_str = (
+            f"\n📊 <b>Статистика продаж:</b>\n"
+            f"├─ Активировано контрактов: <b>{stats.get('count', 0)}</b>\n"
+            f"└─ Оборот: <b>{stats.get('total', 0.0):,.2f} USDT</b>\n"
+        )
+
+    return (
+        f"👑 <b>Редактор тарифа</b>\n\n"
+        f"<b>{html_escape(package.get('emoji', '📦'))} {html_escape(package['name'])}</b>\n\n"
+        f"<blockquote>Статус: <b>{status}</b> | Позиция: <b>#{sort_order}</b>\n"
+        f"Стоимость: <b>{_format_usdt(price)} USDT</b>\n"
+        "Срок действия: <b>♾ Бессрочно (пожизненный доход)</b>\n"
+        f"Доходность: <b>{_format_usdt(daily_percent)}%/день</b>\n"
+        f"Реферальный бонус: <b>{_format_usdt(referral_percent)}%</b></blockquote>\n"
+        f"📈 <b>Расчет доходности:</b>\n"
+        f"├─ В день: <b>+{_format_usdt(daily_profit)} USDT</b>\n"
+        f"├─ В неделю (Cashout): <b>+{_format_usdt(weekly_profit)} USDT</b>\n"
+        f"├─ В месяц (30 дней): <b>+{_format_usdt(monthly_profit)} USDT</b>\n"
+        f"└─ В год (365 дней): <b>+{_format_usdt(annual_profit)} USDT</b>\n"
+        f"{stats_str}\n"
+        f"📝 <b>Описание:</b>\n<i>{html_escape(package.get('description', '—'))}</i>\n\n"
+        "<i>Тариф бессрочный. Изменения сохраняются и действуют на все новые покупки.</i>"
+    )
+
+
+
+async def _show_package_editor(callback: CallbackQuery, package_id: int):
+    package = await db.get_package(package_id)
+    if not package:
+        await callback.answer("Тариф не найден", show_alert=True)
+        return
+    stats = await db.get_package_sales_stats(package_id)
+    await callback.message.edit_text(
+        _package_admin_text(package, stats),
+        reply_markup=admin_package_edit_kb(package_id, package.get("is_active", 1)),
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+def _referral_admin_text(settings: dict) -> str:
+    multiplier = settings["bonus_multiplier"]
+    extension_days = settings["join_extension_days"]
+    headline = settings["headline_ru"]
+    return (
+        "🎁 <b>Реферальная программа</b>\n\n"
+        f"🧧 Заголовок: <b>{html_escape(headline)}</b>\n"
+        f"🎁 Множитель выплат: <b>x{multiplier:.2f}</b>\n"
+        f"🏮 Бонус за нового участника: <b>{extension_days} дней</b>\n\n"
+        "Формула покупки: сумма тарифа × реферальный % тарифа × множитель.\n"
+        "Изменения применяются к новым подтверждениям оплат."
+    )
+
+
+@router.message(F.text.in_([get_text("ru", "btn_admin"), get_text("en", "btn_admin"), get_text("es", "btn_admin")]), StateFilter(any_state))
+async def show_admin_panel(message: Message, state: FSMContext | None = None):
+    if state:
+        await state.clear()
+    if not is_admin(message.from_user.id):
+        return
+    stats = await db.get_stats()
+    text = (
+        f"🔧 <b>Админ-панель</b>\n\n"
+        f"👥 Пользователей: <b>{stats['users_count']}</b>\n"
+        f"📅 Новых сегодня: <b>{stats['today_users']}</b>\n"
+        f"💰 Продаж: <b>{stats['purchases_count']}</b> на <b>{stats['purchases_total']:.2f} USDT</b>\n"
+        f"⏳ Ожидают: <b>{stats['pending_count']}</b>\n"
+        f"📥 К выплате: <b>{stats['payable_total']:.2f} USDT</b> / {stats['payable_users']} кошельков\n"
+        f"⚠️ Без кошелька: <b>{stats['missing_wallet_users']}</b>\n"
+    )
+    await message.answer(text, reply_markup=admin_panel_kb(), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "admin:panel")
+async def admin_panel_cb(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    stats = await db.get_stats()
+    text = (
+        f"🔧 <b>Админ-панель</b>\n\n"
+        f"👥 Пользователей: <b>{stats['users_count']}</b>\n"
+        f"📅 Новых сегодня: <b>{stats['today_users']}</b>\n"
+        f"💰 Продаж: <b>{stats['purchases_count']}</b> на <b>{stats['purchases_total']:.2f} USDT</b>\n"
+        f"⏳ Ожидают: <b>{stats['pending_count']}</b>\n"
+        f"📥 К выплате: <b>{stats['payable_total']:.2f} USDT</b> / {stats['payable_users']} кошельков\n"
+        f"⚠️ Без кошелька: <b>{stats['missing_wallet_users']}</b>\n"
+    )
+    await callback.message.edit_text(text, reply_markup=admin_panel_kb(), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(F.data == "admin:stats")
+async def admin_stats(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    stats = await db.get_stats()
+    text = (
+        f"📊 <b>Статистика</b>\n\n"
+        f"👥 Всего пользователей: <b>{stats['users_count']}</b>\n"
+        f"📅 Новых сегодня: <b>{stats['today_users']}</b>\n"
+        f"💰 Подтверждённых продаж: <b>{stats['purchases_count']}</b>\n"
+        f"💵 Общая сумма: <b>{stats['purchases_total']:.2f} USDT</b>\n"
+        f"⏳ Ожидающих оплат: <b>{stats['pending_count']}</b>\n"
+        f"📥 Готово к выплате: <b>{stats['payable_total']:.2f} USDT</b>\n"
+        f"👛 Кошельков в выплате: <b>{stats['payable_users']}</b>\n"
+        f"⚠️ Баланс без кошелька: <b>{stats['missing_wallet_users']}</b>\n"
+    )
+    await callback.message.edit_text(text, reply_markup=admin_panel_kb(), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(F.data == "admin:packages")
+async def admin_packages(callback: CallbackQuery, state: FSMContext | None = None):
+    if not is_admin(callback.from_user.id):
+        return
+    if state:
+        await state.clear()
+    packages = await db.get_packages(active_only=False)
+    text = (
+        "🏮 <b>Тарифы бота</b>\n\n"
+        "Выберите тариф, чтобы изменить цену, срок, дневной процент, реферальный бонус или витринный текст."
+    )
+    await callback.message.edit_text(text, reply_markup=admin_packages_kb(packages), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin_pkg:"))
+async def admin_package_detail(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    package_id = int(callback.data.split(":")[1])
+    await _show_package_editor(callback, package_id)
+
+
+@router.callback_query(F.data.startswith("admin_pkg_toggle:"))
+async def admin_package_toggle(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    package_id = int(callback.data.split(":")[1])
+    package = await db.get_package(package_id)
+    if not package:
+        await callback.answer("Тариф не найден", show_alert=True)
+        return
+    new_status = 0 if package.get("is_active") else 1
+    await db.update_package(package_id, is_active=new_status)
+    await _show_package_editor(callback, package_id)
+
+
+@router.callback_query(F.data.startswith("admin_pkg_edit:"))
+async def admin_package_edit_start(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        return
+    _, package_id_raw, field = callback.data.split(":")
+    package_id = int(package_id_raw)
+    package = await db.get_package(package_id)
+    if not package:
+        await callback.answer("Тариф не найден", show_alert=True)
+        return
+
+    if field == "infinite_info":
+        await callback.answer(
+            "♾ Тариф бессрочный (пожизненный доход)!\n\nНачисления дивидендов производятся каждый день без срока окончания.",
+            show_alert=True
+        )
+        return
+
+    prompts = {
+        "price": "Введите новую цену в USDT. Пример: <code>50000</code>",
+        "daily_percent": "Введите новый процент в день. Пример: <code>1.25</code>",
+        "duration_days": "Введите срок тарифа в днях. Пример: <code>60</code>",
+        "referral_percent": "Введите новый реферальный бонус в процентах. Пример: <code>20</code>",
+        "name": "Введите новое название тарифа. Пример: <code>El Conquistador</code>",
+        "emoji": "Введите эмодзи тарифа. Пример: <code>👑</code>, <code>🐂</code>, <code>🏆</code>, <code>⚔️</code>, <code>💎</code>",
+        "sort_order": "Введите число для сортировки (меньше = выше в списке). Пример: <code>1</code>",
+        "description": "Введите новое краткое описание тарифа.",
+        "features": "Введите новый витринный текст тарифа. Можно несколькими строками.",
+    }
+    if field not in prompts:
+        await callback.answer("Поле не поддерживается", show_alert=True)
+        return
+
+    await state.set_state(PackageEditStates.waiting_value)
+    await state.update_data(package_id=package_id, field=field)
+    await callback.message.answer(
+        f"👑 <b>{html_escape(package['name'])}</b>\n\n{prompts[field]}\n\n"
+        "Для отмены отправьте /cancel",
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.message(PackageEditStates.waiting_value)
+async def admin_package_edit_save(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if message.text == "/cancel":
+        await state.clear()
+        await message.answer("❌ Редактирование тарифа отменено.", reply_markup=admin_panel_kb())
+        return
+
+    data = await state.get_data()
+    package_id = int(data["package_id"])
+    field = data["field"]
+    value = (message.text or "").strip()
+
+    try:
+        if field == "price":
+            parsed_value = float(value.replace(",", "."))
+            if parsed_value <= 0:
+                raise ValueError
+        elif field in {"daily_percent", "referral_percent"}:
+            parsed_value = float(value.replace(",", "."))
+            if parsed_value < 0:
+                raise ValueError
+        elif field in {"duration_days", "sort_order"}:
+            parsed_value = int(value)
+            if field == "duration_days" and parsed_value <= 0:
+                raise ValueError
+        elif field in {"description", "features", "name", "emoji"}:
+            parsed_value = value
+            if not parsed_value:
+                raise ValueError
+        else:
+            await message.answer("Поле не поддерживается.")
+            return
+    except ValueError:
+        await message.answer("Не получилось разобрать значение. Проверьте формат и отправьте еще раз.")
+        return
+
+    updated = await db.update_package(package_id, **{field: parsed_value})
+    if not updated:
+        await state.clear()
+        await message.answer("Тариф не найден.", reply_markup=admin_panel_kb())
+        return
+
+    if field in {"price", "daily_percent", "duration_days", "referral_percent"}:
+        updated = await db.update_package(package_id, features=_build_package_features(updated))
+
+    await state.clear()
+    stats = await db.get_package_sales_stats(package_id)
+    await message.answer(
+        "✅ <b>Тариф успешно обновлен!</b>\n\n" + _package_admin_text(updated, stats),
+        reply_markup=admin_package_edit_kb(package_id, updated.get("is_active", 1)),
+        parse_mode="HTML"
+    )
+
+
+# ═══════════════════════════════════════════
+# TARIFF DELETION
+# ═══════════════════════════════════════════
+
+@router.callback_query(F.data.startswith("admin_pkg_del:"))
+async def admin_pkg_del_ask(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    package_id = int(callback.data.split(":")[1])
+    package = await db.get_package(package_id)
+    if not package:
+        await callback.answer("Тариф не найден", show_alert=True)
+        return
+    await callback.message.edit_text(
+        f"⚠️ <b>Подтверждение удаления тарифа</b>\n\n"
+        f"Тариф: <b>{html_escape(package.get('emoji', '📦'))} {html_escape(package['name'])}</b> ({package['price']:.0f} USDT)\n\n"
+        "Если по тарифу уже были покупки, он будет безопасно отключен для сохранения финансовой истории.\n"
+        "Удалить данный тариф?",
+        reply_markup=admin_package_delete_confirm_kb(package_id),
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin_pkg_del_confirm:"))
+async def admin_pkg_del_execute(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    package_id = int(callback.data.split(":")[1])
+    await db.delete_package(package_id)
+    packages = await db.get_packages(active_only=False)
+    await callback.message.edit_text(
+        "✅ <b>Тариф успешно удален / архивирован.</b>",
+        reply_markup=admin_packages_kb(packages),
+        parse_mode="HTML"
+    )
+    await callback.answer("Тариф удален")
+
+
+# ═══════════════════════════════════════════
+# TARIFF CREATION WIZARD
+# ═══════════════════════════════════════════
+
+@router.callback_query(F.data == "admin_pkg_add")
+async def admin_pkg_add_start(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        return
+    await state.set_state(PackageAddStates.waiting_name)
+    await callback.message.answer(
+        "➕ <b>Создание нового тарифа El Dorado</b>\n\n"
+        "<b>Шаг 1/6.</b> Введите название тарифа с эмодзи (например: <code>⚔️ El Conquistador</code>):\n\n"
+        "Для отмены отправьте /cancel",
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.message(PackageAddStates.waiting_name)
+async def admin_pkg_add_name(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if message.text == "/cancel":
+        await state.clear()
+        await message.answer("❌ Создание тарифа отменено.", reply_markup=admin_panel_kb())
+        return
+    name = (message.text or "").strip()
+    if not name:
+        await message.answer("Введите корректное название.")
+        return
+    parts = name.split(maxsplit=1)
+    emoji = parts[0] if len(parts) > 1 and len(parts[0]) <= 4 else "📦"
+    await state.update_data(name=name, emoji=emoji)
+    await state.set_state(PackageAddStates.waiting_price)
+    await message.answer(
+        f"Шаг 2/6. Тариф: <b>{html_escape(name)}</b>\n\n"
+        "Введите стоимость тарифа в USDT (например: <code>25000</code>):",
+        parse_mode="HTML"
+    )
+
+
+@router.message(PackageAddStates.waiting_price)
+async def admin_pkg_add_price(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if message.text == "/cancel":
+        await state.clear()
+        await message.answer("❌ Создание отменено.", reply_markup=admin_panel_kb())
+        return
+    try:
+        price = float((message.text or "").replace(",", ".").strip())
+        if price <= 0:
+            raise ValueError
+    except ValueError:
+        await message.answer("Введите положительное число, например: <code>25000</code>", parse_mode="HTML")
+        return
+    await state.update_data(price=price, duration_days=0)
+    await state.set_state(PackageAddStates.waiting_daily_percent)
+    await message.answer(
+        "⏱ <b>Срок действия:</b> <code>♾ Бессрочно (пожизненные начисления)</code>\n\n"
+        "Шаг 3/5. Введите ежедневный процент доходности (например: <code>0.85</code> для 0.85%/день):",
+        parse_mode="HTML"
+    )
+
+
+@router.message(PackageAddStates.waiting_duration)
+async def admin_pkg_add_duration(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    await state.update_data(duration_days=0)
+    await state.set_state(PackageAddStates.waiting_daily_percent)
+    await message.answer(
+        "⏱ <b>Срок действия:</b> <code>♾ Бессрочно</code>\n\n"
+        "Шаг 3/5. Введите ежедневный процент доходности (например: <code>0.85</code>):",
+        parse_mode="HTML"
+    )
+
+
+
+@router.message(PackageAddStates.waiting_daily_percent)
+async def admin_pkg_add_daily(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if message.text == "/cancel":
+        await state.clear()
+        await message.answer("❌ Создание отменено.", reply_markup=admin_panel_kb())
+        return
+    try:
+        daily_percent = float((message.text or "").replace(",", ".").strip())
+        if daily_percent <= 0:
+            raise ValueError
+    except ValueError:
+        await message.answer("Введите процент, например: <code>0.85</code>", parse_mode="HTML")
+        return
+    await state.update_data(daily_percent=daily_percent)
+    await state.set_state(PackageAddStates.waiting_referral_percent)
+    await message.answer(
+        "Шаг 5/6. Введите реферальный бонус в % (например: <code>15</code> для 15%):",
+        parse_mode="HTML"
+    )
+
+
+@router.message(PackageAddStates.waiting_referral_percent)
+async def admin_pkg_add_ref(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if message.text == "/cancel":
+        await state.clear()
+        await message.answer("❌ Создание отменено.", reply_markup=admin_panel_kb())
+        return
+    try:
+        ref_percent = float((message.text or "").replace(",", ".").strip())
+        if ref_percent < 0:
+            raise ValueError
+    except ValueError:
+        await message.answer("Введите число, например: <code>15</code>", parse_mode="HTML")
+        return
+    await state.update_data(referral_percent=ref_percent)
+    await state.set_state(PackageAddStates.waiting_desc)
+    await message.answer(
+        "Шаг 6/6. Введите краткое описание тарифа (для витрины пользователей):",
+        parse_mode="HTML"
+    )
+
+
+@router.message(PackageAddStates.waiting_desc)
+async def admin_pkg_add_desc(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if message.text == "/cancel":
+        await state.clear()
+        await message.answer("❌ Создание отменено.", reply_markup=admin_panel_kb())
+        return
+    desc = (message.text or "").strip()
+    data = await state.get_data()
+    await state.clear()
+
+    pkg_data = {
+        "price": data["price"],
+        "daily_percent": data["daily_percent"],
+        "duration_days": data["duration_days"],
+        "referral_percent": data["referral_percent"],
+    }
+    features = _build_package_features(pkg_data)
+
+    new_pkg = await db.create_package(
+        name=data["name"],
+        emoji=data.get("emoji", "📦"),
+        description=desc,
+        price=data["price"],
+        duration_days=data["duration_days"],
+        daily_percent=data["daily_percent"],
+        referral_percent=data["referral_percent"],
+        features=features,
+        sort_order=10
+    )
+
+    stats = await db.get_package_sales_stats(new_pkg["id"])
+    await message.answer(
+        f"✅ <b>Тариф успешно создан!</b>\n\n" + _package_admin_text(new_pkg, stats),
+        reply_markup=admin_package_edit_kb(new_pkg["id"], 1),
+        parse_mode="HTML"
+    )
+
+
+@router.callback_query(F.data == "admin:referral")
+async def admin_referral(callback: CallbackQuery, state: FSMContext | None = None):
+    if not is_admin(callback.from_user.id):
+        return
+    if state:
+        await state.clear()
+    settings = await db.get_referral_settings()
+    await callback.message.edit_text(
+        _referral_admin_text(settings),
+        reply_markup=admin_referral_kb(),
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin_ref_edit:"))
+async def admin_referral_edit_start(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        return
+    key = callback.data.split(":", 1)[1]
+    prompts = {
+        "referral_bonus_multiplier": (
+            "🎁 <b>Множитель реферальных выплат</b>\n\n"
+            "Введите число. Примеры:\n"
+            "<code>1</code> = обычные проценты тарифа\n"
+            "<code>1.5</code> = бонусы увеличены на 50%\n"
+            "<code>2</code> = двойные бонусы"
+        ),
+        "referral_join_extension_days": (
+            "🏮 <b>Дни за нового участника</b>\n\n"
+            "Введите целое число дней, на которое продлятся активные контракты пригласившего."
+        ),
+        "referral_headline_ru": (
+            "🧧 <b>Заголовок реферальной витрины</b>\n\n"
+            "Введите новый заголовок на русском."
+        ),
+    }
+    if key not in prompts:
+        await callback.answer("Настройка не найдена", show_alert=True)
+        return
+    await state.set_state(ReferralEditStates.waiting_value)
+    await state.update_data(setting_key=key)
+    await callback.message.answer(prompts[key] + "\n\nДля отмены отправьте /cancel", parse_mode="HTML")
+    await callback.answer()
+
+
+@router.message(ReferralEditStates.waiting_value)
+async def admin_referral_edit_save(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if message.text == "/cancel":
+        await state.clear()
+        await message.answer("❌ Редактирование реферальной программы отменено.", reply_markup=admin_panel_kb())
+        return
+
+    data = await state.get_data()
+    key = data["setting_key"]
+    value = (message.text or "").strip()
+    try:
+        if key == "referral_bonus_multiplier":
+            parsed = float(value.replace(",", "."))
+            if parsed < 0:
+                raise ValueError
+            stored = str(parsed)
+        elif key == "referral_join_extension_days":
+            parsed_days = int(value)
+            if parsed_days < 0:
+                raise ValueError
+            stored = str(parsed_days)
+        elif key == "referral_headline_ru":
+            if not value:
+                raise ValueError
+            stored = value
+        else:
+            await message.answer("Настройка не поддерживается.")
+            return
+    except ValueError:
+        await message.answer("Не получилось разобрать значение. Проверьте формат и отправьте еще раз.")
+        return
+
+    await db.update_setting(key, stored)
+    await state.clear()
+    settings = await db.get_referral_settings()
+    await message.answer(
+        "✅ Настройки реферальной программы обновлены.\n\n" + _referral_admin_text(settings),
+        reply_markup=admin_referral_kb(),
+        parse_mode="HTML"
+    )
+
+
+@router.callback_query(F.data == "admin:pending")
+async def admin_pending(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    pending = await db.get_pending_purchases()
+    if not pending:
+        await callback.answer("Нет ожидающих оплат", show_alert=True)
+        return
+
+    for p in pending:
+        display_order_id = format_display_id(p['id'], 28430)
+        text = (
+            f"⏳ <b>Заказ #{display_order_id}</b>\n\n"
+            f"👤 {html_escape(p['user_name'])} (@{html_escape(p['username'] or '—')})\n"
+            f"📦 {p['package_emoji']} {p['package_name']}\n"
+            f"💵 {p['amount']:.2f} USDT\n"
+            f"📅 {format_dt(p.get('created_at'), '%Y-%m-%d %H:%M')}\n"
+        )
+        proof = p.get("payment_proof")
+        if proof and str(proof).startswith("txid:"):
+            raw_txid = str(proof)[5:]
+            bep20_url = get_explorer_tx_url(raw_txid, "BEP-20")
+            erc20_url = get_explorer_tx_url(raw_txid, "ERC-20")
+            text += (
+                f"\n🔗 TxID: <code>{html_escape(raw_txid)}</code>\n"
+                f"🔎 <b>Проверка в сети:</b>\n"
+                f"• <a href='{bep20_url}'>BscScan (BEP-20)</a>\n"
+                f"• <a href='{erc20_url}'>Etherscan (ERC-20)</a>"
+            )
+            await callback.message.answer(
+                text, reply_markup=admin_purchase_kb(p["id"]), parse_mode="HTML"
+            )
+        elif proof:
+            try:
+                await callback.message.answer_photo(
+                    proof, caption=text,
+                    reply_markup=admin_purchase_kb(p["id"]), parse_mode="HTML"
+                )
+            except Exception:
+                await callback.message.answer(
+                    text + "\n📸 Скриншот: прикреплён (ошибка показа)",
+                    reply_markup=admin_purchase_kb(p["id"]), parse_mode="HTML"
+                )
+        else:
+            text += "\n⚠️ Скриншот не загружен"
+            await callback.message.answer(
+                text, reply_markup=admin_purchase_kb(p["id"]), parse_mode="HTML"
+            )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "admin:accrue")
+async def admin_accrue_rewards(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    result = await db.accrue_daily_rewards()
+    await callback.message.answer(
+        "🏮 <b>Daily rewards начислены</b>\n\n"
+        f"Контрактов обработано: <b>{result['items']}</b>\n"
+        f"Всего начислено: <b>{result['total']:.2f} USDT</b>\n\n"
+        "Повторный запуск за тот же день не задвоит начисления.",
+        reply_markup=admin_panel_kb(),
+        parse_mode="HTML"
+    )
+    await callback.answer("Начисления обновлены")
+
+@router.callback_query(F.data == "admin:export_csv")
+async def admin_export_csv(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+
+    await db.accrue_daily_rewards()
+    payout = await db.create_payout_run()
+    if payout["users_count"] == 0:
+        missing_wallets = await db.get_missing_wallet_report()
+        if missing_wallets:
+            await callback.message.answer(
+                "⚠️ Есть пользователи с балансом, но без кошелька: "
+                f"<b>{len(missing_wallets)}</b>. Они не попали в CSV.",
+                parse_mode="HTML"
+            )
+        await callback.answer("Нет пользователей с балансом и кошельком", show_alert=True)
+        return
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "Payout Run ID", "Telegram ID", "Username", "Full Name",
+        "Wallet Address", "Amount (USDT)", "Status"
+    ])
+    
+    items = await db.get_payout_items(payout["id"])
+    for item in items:
+        writer.writerow([
+            payout["id"],
+            item['telegram_id'],
+            item['username'] or "",
+            item['full_name'],
+            item['wallet_address'],
+            f"{item['amount']:.2f}",
+            item['status'],
+        ])
+
+    csv_bytes = output.getvalue().encode('utf-8-sig') # BOM for Excel
+    file = BufferedInputFile(csv_bytes, filename=f"payouts_run_{payout['id']}.csv")
+    missing_wallets = await db.get_missing_wallet_report()
+    missing_text = ""
+    if missing_wallets:
+        missing_text = f"\n⚠️ Без кошелька не включены: <b>{len(missing_wallets)}</b>"
+    
+    await callback.message.answer_document(
+        document=file, 
+        caption=(
+            f"📊 <b>Субботний отчет выплат #{payout['id']}</b>\n"
+            f"Пользователей в CSV: <b>{payout['users_count']}</b>\n"
+            f"Сумма к выплате: <b>{payout['total_amount']:.2f} USDT</b>"
+            f"{missing_text}\n\n"
+            "После фактической отправки средств нажмите кнопку ниже, чтобы списать баланс."
+        ),
+        reply_markup=payout_run_kb(payout["id"]),
+        parse_mode="HTML",
+    )
+    await callback.answer("CSV сформирован")
+
+
+@router.callback_query(F.data.startswith("admin_payout_paid:"))
+async def admin_mark_payout_paid(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    run_id = int(callback.data.split(":")[1])
+    payout_run = await db.get_payout_run(run_id)
+    if not payout_run:
+        await callback.answer("Этот payout-отчет уже недоступен. Сформируйте CSV заново.", show_alert=True)
+        return
+    if payout_run["status"] == "paid":
+        await callback.answer("Эта выплата уже закрыта.", show_alert=True)
+        return
+    items = await db.get_payout_items(run_id)
+    try:
+        await db.mark_payout_run_paid(run_id)
+    except ValueError:
+        await callback.answer("Этот payout-отчет уже недоступен. Сформируйте CSV заново.", show_alert=True)
+        return
+    notified = 0
+    for item in items:
+        try:
+            await callback.bot.send_message(
+                item["telegram_id"],
+                "🏮 <b>Субботняя выплата отправлена</b>\n\n"
+                f"Сумма: <b>{item['amount']:.2f} USDT</b>\n"
+                f"Кошелек: <code>{html_escape(item['wallet_address'])}</code>\n"
+                f"Отчет: #{run_id}",
+                parse_mode="HTML"
+            )
+            notified += 1
+        except Exception:
+            pass
+    await callback.message.answer(
+        f"✅ Выплата #{run_id} помечена отправленной. Балансы пользователей из CSV списаны.\n"
+        f"Уведомлений доставлено: {notified}/{len(items)}.",
+        reply_markup=admin_panel_kb()
+    )
+    await callback.answer("Выплата закрыта")
+
+
+@router.callback_query(F.data.startswith("admin_confirm:"))
+async def admin_confirm_purchase(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    purchase_id = int(callback.data.split(":")[1])
+    purchase = await db.get_purchase(purchase_id)
+    if not purchase:
+        await callback.answer("Заказ не найден", show_alert=True)
+        return
+    if purchase["status"] != "pending":
+        await callback.answer("Заказ уже обработан", show_alert=True)
+        return
+
+    activation = await activate_purchase(callback.bot, purchase_id)
+    if not activation["ok"]:
+        await callback.answer(activation["reason"], show_alert=True)
+        return
+
+    display_order_id = format_display_id(purchase_id, 28430)
+    try:
+        await callback.message.edit_caption(
+            caption=f"✅ Заказ #{display_order_id} — <b>ПОДТВЕРЖДЁН</b>", parse_mode="HTML"
+        )
+    except Exception:
+        await callback.message.edit_text(
+            f"✅ Заказ #{display_order_id} — <b>ПОДТВЕРЖДЁН</b>", parse_mode="HTML"
+        )
+    await callback.answer("Оплата подтверждена!")
+
+
+@router.callback_query(F.data.startswith("admin_reject:"))
+async def admin_reject_purchase(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    purchase_id = int(callback.data.split(":")[1])
+    purchase = await db.get_purchase(purchase_id)
+    if not purchase:
+        await callback.answer("Заказ не найден", show_alert=True)
+        return
+
+    await db.reject_purchase(purchase_id, "Отклонено администратором")
+    display_order_id = format_display_id(purchase_id, 28430)
+
+    try:
+        user = await db.get_user(purchase["telegram_id"])
+        user_lang = user.get("language", "ru") if user else "ru"
+        await callback.bot.send_message(
+            purchase["telegram_id"],
+            get_text(user_lang, "payment_rejected", id=display_order_id, package_name=purchase['package_name']),
+            parse_mode="HTML"
+        )
+    except Exception:
+        pass
+
+    try:
+        await callback.message.edit_caption(
+            caption=f"❌ Заказ #{display_order_id} — <b>ОТКЛОНЁН</b>", parse_mode="HTML"
+        )
+    except Exception:
+        await callback.message.edit_text(
+            f"❌ Заказ #{display_order_id} — <b>ОТКЛОНЁН</b>", parse_mode="HTML"
+        )
+    await callback.answer("Оплата отклонена")
+
+
+@router.callback_query(F.data == "admin:users")
+async def admin_users_list(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    await _show_users_page(callback, 0)
+
+
+@router.callback_query(F.data.startswith("admin_users_page:"))
+async def admin_users_page(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    offset = int(callback.data.split(":")[1])
+    await _show_users_page(callback, offset)
+
+
+async def _show_users_page(callback: CallbackQuery, offset: int):
+    per_page = 10
+    total = await db.get_users_count()
+    users = await db.get_all_users(limit=per_page, offset=offset)
+
+    text = f"👥 <b>Пользователи</b> ({offset+1}-{min(offset+per_page, total)} из {total})\n\n"
+    for u in users:
+        status = "🚫" if u["is_blocked"] else "✅"
+        u_display_id = format_display_id(u['id'], 14250)
+        text += (
+            f"{status} <b>{html_escape(u['full_name'])}</b> (@{html_escape(u['username'] or '—')}) | ID <code>#{u_display_id}</code>\n"
+            f"   💰 {u['balance']:.2f} USDT | 👥 {u['referral_count']} реф.\n\n"
+        )
+
+    await callback.message.edit_text(
+        text, reply_markup=admin_users_nav_kb(offset, total, per_page), parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "admin:wallets")
+async def admin_wallets_list(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    wallets = await db.get_payment_wallets(active_only=False)
+    text = (
+        "💳 <b>Кошельки для приёма оплаты</b>\n\n"
+        "Нажмите на кошелёк, чтобы включить/выключить его. Пользователь видит только активные."
+        if wallets else
+        "💳 <b>Кошельки для приёма оплаты</b>\n\nКошельков ещё нет. Добавьте первый кошелёк."
+    )
+    await callback.message.edit_text(text, reply_markup=admin_wallets_kb(wallets), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin_wallet_toggle:"))
+async def admin_wallet_toggle(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    wallet_id = int(callback.data.split(":")[1])
+    result = await db.toggle_payment_wallet(wallet_id)
+    if not result:
+        await callback.answer("Кошелёк не найден", show_alert=True)
+        return
+    status = "активен" if result["is_active"] else "выключён"
+    await callback.answer(f"Кошелёк {status}")
+    # Refresh the list
+    wallets = await db.get_payment_wallets(active_only=False)
+    text = (
+        "💳 <b>Кошельки для приёма оплаты</b>\n\n"
+        "Нажмите на кошелёк, чтобы включить/выключить."
+    )
+    await callback.message.edit_text(text, reply_markup=admin_wallets_kb(wallets), parse_mode="HTML")
+
+
+@router.callback_query(F.data.startswith("admin_wallet_delete:"))
+async def admin_wallet_delete(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    wallet_id = int(callback.data.split(":")[1])
+    await db.delete_payment_wallet(wallet_id)
+    await callback.answer("Кошелёк удалён")
+    wallets = await db.get_payment_wallets(active_only=False)
+    text = "💳 <b>Кошельки для приёма оплаты</b>\n\n"
+    text += "Нажмите на кошелёк, чтобьи включить/выключить." if wallets else "Кошельков ещё нет."
+    await callback.message.edit_text(text, reply_markup=admin_wallets_kb(wallets), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "admin_wallet_add")
+async def admin_wallet_add_start(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        return
+    await callback.message.edit_text(
+        "💳 <b>Добавление кошелька для приема оплаты</b>\n\n"
+        "Выберите сеть для нового кошелька:",
+        reply_markup=admin_wallet_network_kb(),
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin_w_net:"))
+async def admin_wallet_network_picked(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        return
+    net_choice = callback.data.split(":", 1)[1]
+    if net_choice == "custom":
+        await state.set_state(WalletAddStates.waiting_network)
+        await callback.message.answer(
+            "Введите название сети (например: <code>Solana</code>, <code>TRC20</code>, <code>TON</code>):\n"
+            "Для отмены отправьте /cancel",
+            parse_mode="HTML"
+        )
+    else:
+        await state.update_data(network=net_choice)
+        await state.set_state(WalletAddStates.waiting_address)
+        await callback.message.answer(
+            f"Сеть: <b>{html_escape(net_choice)}</b>\n\n"
+            "Введите адрес кошелька формата <code>0x...</code>:\n"
+            "Для отмены отправьте /cancel",
+            parse_mode="HTML"
+        )
+    await callback.answer()
+
+
+@router.message(WalletAddStates.waiting_network)
+async def admin_wallet_set_network(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if message.text == "/cancel":
+        await state.clear()
+        await message.answer("❌ Добавление отменено.", reply_markup=admin_panel_kb())
+        return
+    network = (message.text or "").strip()
+    if not network:
+        await message.answer("Название сети не может быть пустым.")
+        return
+    await state.update_data(network=network)
+    await state.set_state(WalletAddStates.waiting_address)
+    await message.answer(
+        f"Шаг 2/3. Сеть: <b>{html_escape(network)}</b>\n\nВведите адрес кошелька:",
+        parse_mode="HTML"
+    )
+
+
+@router.message(WalletAddStates.waiting_address)
+async def admin_wallet_set_address(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if message.text == "/cancel":
+        await state.clear()
+        await message.answer("❌ Добавление отменено.", reply_markup=admin_panel_kb())
+        return
+    address = (message.text or "").strip()
+    if not is_evm_wallet(address):
+        await message.answer("❌ Введите корректный адрес формата <code>0x...</code>.", parse_mode="HTML")
+        return
+    await state.update_data(address=address)
+    await state.set_state(WalletAddStates.waiting_label)
+    await message.answer(
+        f"Адрес принят: <code>{html_escape(address)}</code>\n\n"
+        "Шаг 3/3. Введите подпись для отображения пользователю (например: <code>🟡 USDT BEP-20 (Binance Smart Chain)</code>)\n"
+        "Или отправьте <code>-</code> (прочерк), чтобы использовать название сети по умолчанию.",
+        parse_mode="HTML"
+    )
+
+
+@router.message(WalletAddStates.waiting_label)
+async def admin_wallet_set_label(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if message.text == "/cancel":
+        await state.clear()
+        await message.answer("❌ Добавление отменено.", reply_markup=admin_panel_kb())
+        return
+    label = (message.text or "").strip()
+    if label == "-":
+        label = ""
+    data = await state.get_data()
+    network = data["network"]
+    address = data["address"]
+    await db.add_payment_wallet(network=network, address=address, label=label)
+    await state.clear()
+    display_label = label or network
+    await message.answer(
+        f"✅ <b>Кошелёк успешно добавлен!</b>\n\n"
+        f"Подпись: <b>{html_escape(display_label)}</b>\n"
+        f"Сеть: <b>{html_escape(network)}</b>\n"
+        f"Адрес: <code>{html_escape(address)}</code>\n\n"
+        "Кошелёк сразу активен и отображается пользователям при оплате.",
+        parse_mode="HTML"
+    )
+
+
+@router.callback_query(F.data.startswith("admin_w_manage:"))
+async def admin_wallet_manage(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    wallet_id = int(callback.data.split(":")[1])
+    wallet = await db.get_payment_wallet(wallet_id)
+    if not wallet:
+        await callback.answer("Кошелёк не найден", show_alert=True)
+        return
+    status = "🟢 Активен (виден пользователям)" if wallet.get("is_active") else "⛔ Выключен (скрыт)"
+    label = wallet.get("label") or "Без персональной метки"
+    text = (
+        f"💳 <b>Управление кошельком приёма #{wallet['id']}</b>\n\n"
+        f"<blockquote>🌐 <b>Сеть:</b> {html_escape(wallet['network'])}\n"
+        f"🏷 <b>Название / Метка:</b> {html_escape(label)}\n"
+        f"🔘 <b>Статус:</b> {status}</blockquote>\n\n"
+        f"📍 <b>Адрес кошелька:</b>\n<code>{wallet['address']}</code>\n\n"
+        "<i>Используйте кнопки ниже для изменения реквизитов:</i>"
+    )
+    await callback.message.edit_text(text, reply_markup=admin_wallet_manage_kb(wallet), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin_w_edit:"))
+async def admin_wallet_edit_prompt(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        return
+    _, wallet_id_str, field = callback.data.split(":")
+    wallet_id = int(wallet_id_str)
+    wallet = await db.get_payment_wallet(wallet_id)
+    if not wallet:
+        await callback.answer("Кошелек не найден", show_alert=True)
+        return
+
+    if field == "network":
+        await callback.message.edit_text(
+            f"🌐 <b>Смена сети для кошелька #{wallet_id}</b>\n\n"
+            f"Текущая сеть: <b>{html_escape(wallet['network'])}</b>\n"
+            "Выберите новую сеть из списка ниже:",
+            reply_markup=admin_wallet_edit_network_kb(wallet_id),
+            parse_mode="HTML"
+        )
+        await callback.answer()
+        return
+
+    await state.update_data(edit_wallet_id=wallet_id, edit_field=field)
+    if field == "address":
+        await state.set_state(WalletEditStates.waiting_address)
+        await callback.message.answer(
+            f"✏️ <b>Изменение адреса кошелька #{wallet_id}</b> ({html_escape(wallet['network'])})\n\n"
+            f"Текущий адрес: <code>{wallet['address']}</code>\n\n"
+            "Отправьте новый адрес кошелька (например: <code>0x...</code>):\n"
+            "Для отмены отправьте /cancel",
+            parse_mode="HTML"
+        )
+    elif field == "label":
+        await state.set_state(WalletEditStates.waiting_label)
+        await callback.message.answer(
+            f"🏷 <b>Изменение подписи кошелька #{wallet_id}</b>\n\n"
+            f"Текущая подпись: <b>{html_escape(wallet.get('label') or wallet['network'])}</b>\n\n"
+            "Отправьте новую подпись для витрины инвесторов (или <code>-</code> для сброса):\n"
+            "Для отмены отправьте /cancel",
+            parse_mode="HTML"
+        )
+    await callback.answer()
+
+
+@router.message(WalletEditStates.waiting_address)
+async def admin_wallet_save_address(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if message.text == "/cancel":
+        await state.clear()
+        await message.answer("❌ Изменение адреса отменено.", reply_markup=admin_panel_kb())
+        return
+    new_address = (message.text or "").strip()
+    if not is_evm_wallet(new_address) and not (new_address.startswith("T") and len(new_address) == 34) and len(new_address) < 15:
+        await message.answer("❌ Введите корректный адрес криптовалютного кошелька (например <code>0x...</code>).", parse_mode="HTML")
+        return
+    data = await state.get_data()
+    wallet_id = data["edit_wallet_id"]
+    await db.update_payment_wallet(wallet_id, address=new_address)
+    await state.clear()
+    wallet = await db.get_payment_wallet(wallet_id)
+    await message.answer(
+        f"✅ <b>Адрес кошелька #{wallet_id} успешно обновлен!</b>\n\n"
+        f"Новый адрес:\n<code>{html_escape(new_address)}</code>\n\n"
+        f"Сеть: <b>{html_escape(wallet['network'])}</b>",
+        reply_markup=admin_wallet_manage_kb(wallet),
+        parse_mode="HTML"
+    )
+
+
+@router.message(WalletEditStates.waiting_label)
+async def admin_wallet_save_label(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if message.text == "/cancel":
+        await state.clear()
+        await message.answer("❌ Изменение подписи отменено.", reply_markup=admin_panel_kb())
+        return
+    new_label = (message.text or "").strip()
+    if new_label == "-":
+        new_label = ""
+    data = await state.get_data()
+    wallet_id = data["edit_wallet_id"]
+    await db.update_payment_wallet(wallet_id, label=new_label)
+    await state.clear()
+    wallet = await db.get_payment_wallet(wallet_id)
+    await message.answer(
+        f"✅ <b>Подпись кошелька #{wallet_id} обновлена!</b>\n\n"
+        f"Новая подпись: <b>{html_escape(new_label or wallet['network'])}</b>",
+        reply_markup=admin_wallet_manage_kb(wallet),
+        parse_mode="HTML"
+    )
+
+
+@router.callback_query(F.data.startswith("admin_w_setnet:"))
+async def admin_wallet_set_network_callback(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    _, wallet_id_str, new_net = callback.data.split(":", 2)
+    wallet_id = int(wallet_id_str)
+    await db.update_payment_wallet(wallet_id, network=new_net)
+    wallet = await db.get_payment_wallet(wallet_id)
+    await callback.answer(f"Сеть изменена на {new_net}")
+    status = "🟢 Активен" if wallet.get("is_active") else "⛔ Выключен"
+    label = wallet.get("label") or "Без персональной метки"
+    text = (
+        f"💳 <b>Управление кошельком приёма #{wallet['id']}</b>\n\n"
+        f"<blockquote>🌐 <b>Сеть:</b> {html_escape(wallet['network'])}\n"
+        f"🏷 <b>Название / Метка:</b> {html_escape(label)}\n"
+        f"🔘 <b>Статус:</b> {status}</blockquote>\n\n"
+        f"📍 <b>Адрес кошелька:</b>\n<code>{wallet['address']}</code>\n\n"
+        "<i>Реквизиты сохранены.</i>"
+    )
+    await callback.message.edit_text(text, reply_markup=admin_wallet_manage_kb(wallet), parse_mode="HTML")
+
+
+@router.callback_query(F.data.startswith("admin_w_qr:"))
+async def admin_wallet_show_qr(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    wallet_id = int(callback.data.split(":")[1])
+    wallet = await db.get_payment_wallet(wallet_id)
+    if not wallet:
+        await callback.answer("Кошелек не найден", show_alert=True)
+        return
+    import qrcode
+    qr = qrcode.QRCode(version=1, box_size=10, border=2)
+    qr.add_data(wallet["address"])
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="black", back_color="white")
+    bio = io.BytesIO()
+    img.save(bio, format="PNG")
+    bio.seek(0)
+    qr_file = BufferedInputFile(bio.getvalue(), filename=f"wallet_{wallet_id}.png")
+    await callback.message.answer_photo(
+        qr_file,
+        caption=f"📷 QR-код для кошелька <b>#{wallet_id}</b> ({html_escape(wallet['network'])})\n<code>{wallet['address']}</code>",
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+# ═══════════════════════════════════════════
+# BROADCAST ENGINE (SCALABLE & MEDIA-READY)
+# ═══════════════════════════════════════════
+
+
+async def run_broadcast_task(bot, admin_chat_id: int, src_chat_id: int, src_message_id: int, user_ids: list[int]):
+    """Background broadcast runner with rate limiting, error catching, and flood wait protection."""
+    sent = 0
+    blocked = 0
+    failed = 0
+    start_time = time.time()
+    total = len(user_ids)
+
+    for i, user_id in enumerate(user_ids):
+        try:
+            await bot.copy_message(
+                chat_id=user_id,
+                from_chat_id=src_chat_id,
+                message_id=src_message_id
+            )
+            sent += 1
+        except TelegramRetryAfter as e:
+            # Handle Telegram rate limits dynamically
+            await asyncio.sleep(e.retry_after + 1)
+            try:
+                await bot.copy_message(
+                    chat_id=user_id,
+                    from_chat_id=src_chat_id,
+                    message_id=src_message_id
+                )
+                sent += 1
+            except Exception:
+                failed += 1
+        except (TelegramForbiddenError, TelegramBadRequest):
+            blocked += 1
+        except Exception:
+            failed += 1
+
+        # Throttle to stay safely below Telegram's 30 msgs/sec global limit (~25 msgs/sec)
+        await asyncio.sleep(0.04)
+
+        # Notify progress every 200 users if large list
+        if total >= 200 and (i + 1) % 200 == 0:
+            try:
+                await bot.send_message(
+                    admin_chat_id,
+                    f"⏳ <b>Прогресс рассылки:</b> {i + 1}/{total} (доставлено: {sent}, недоступно: {blocked})",
+                    parse_mode="HTML"
+                )
+            except Exception:
+                pass
+
+    elapsed = round(time.time() - start_time, 1)
+    report = (
+        f"📢 <b>Рассылка успешно завершена!</b>\n\n"
+        f"<blockquote>👥 Всего получателей: <b>{total}</b>\n"
+        f"✅ Доставлено: <b>{sent}</b>\n"
+        f"🚫 Заблокировали бота / неактивны: <b>{blocked}</b>\n"
+        f"❌ Ошибок отправки: <b>{failed}</b>\n"
+        f"⏱ Затраченное время: <b>{elapsed} сек.</b></blockquote>"
+    )
+    try:
+        await bot.send_message(admin_chat_id, report, parse_mode="HTML")
+    except Exception:
+        pass
+
+
+@router.callback_query(F.data == "admin:broadcast")
+async def admin_broadcast_start(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        return
+    await state.set_state(BroadcastStates.waiting_message)
+    await callback.message.answer(
+        "📢 <b>Массовая рассылка El Dorado</b>\n\n"
+        "Отправьте сообщение для рассылки всем пользователям.\n"
+        "Поддерживаются: <b>текст, фото с описанием, видео, документы, анимации</b>.\n\n"
+        "Для отмены отправьте /cancel",
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.message(BroadcastStates.waiting_message)
+async def admin_broadcast_preview(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if message.text == "/cancel":
+        await state.clear()
+        await message.answer("❌ Рассылка отменена.", reply_markup=admin_panel_kb())
+        return
+
+    user_ids = await db.get_broadcast_user_ids()
+    total_users = len(user_ids)
+
+    await state.set_state(BroadcastStates.waiting_confirm)
+    await state.update_data(
+        src_chat_id=message.chat.id,
+        src_message_id=message.message_id,
+        total_users=total_users
+    )
+
+    await message.answer("👀 <b>Предпросмотр сообщения рассылки выше ↑</b>", parse_mode="HTML")
+    await message.answer(
+        f"📢 <b>Параметры рассылки:</b>\n"
+        f"👥 Получателей в базе: <b>{total_users}</b> чел.\n\n"
+        "Готовы отправить данное сообщение всем пользователям?",
+        reply_markup=admin_broadcast_confirm_kb(total_users),
+        parse_mode="HTML"
+    )
+
+
+@router.callback_query(F.data == "admin_broadcast:confirm", BroadcastStates.waiting_confirm)
+async def admin_broadcast_confirm(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        return
+    data = await state.get_data()
+    src_chat_id = data.get("src_chat_id")
+    src_message_id = data.get("src_message_id")
+    await state.clear()
+
+    user_ids = await db.get_broadcast_user_ids()
+    await callback.message.edit_text(
+        f"🚀 <b>Рассылка запущена в фоновом режиме!</b>\n\n"
+        f"Отправка на <b>{len(user_ids)}</b> пользователей началась.\n"
+        "Сообщения отправляются с оптимизированной скоростью и защитой от спам-фильтров Telegram.\n\n"
+        "Мы уведомим вас отдельным сообщением по завершении.",
+        parse_mode="HTML"
+    )
+    asyncio.create_task(run_broadcast_task(
+        callback.bot, callback.from_user.id, src_chat_id, src_message_id, user_ids
+    ))
+    await callback.answer()
+
+
+@router.callback_query(F.data == "admin:broadcast:cancel")
+async def admin_broadcast_cancel(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        return
+    await state.clear()
+    await callback.message.edit_text("❌ Рассылка отменена.", reply_markup=admin_panel_kb())
+    await callback.answer()
+
+
+# ═══════════════════════════════════════════
+# DATA EXPORT & DATABASE BACKUP
+# ═══════════════════════════════════════════
+
+@router.callback_query(F.data.in_(["admin:today_payouts_csv", "admin:export_csv"]))
+async def admin_today_payouts_csv_handler(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    await callback.answer("Формирование реестра выплат...")
+
+    registry = await db.get_today_payout_registry()
+    items = registry["items"]
+
+    if not items:
+        await callback.message.answer(
+            "📥 <b>Реестр пуст:</b> на данный момент нет пользователей с активными контрактами или балансом.",
+            reply_markup=admin_panel_kb(),
+            parse_mode="HTML"
+        )
+        return
+
+    # Generate CSV with Excel UTF-8 BOM and semicolon separator
+    output = io.StringIO()
+    writer = csv.writer(output, delimiter=";")
+    writer.writerow([
+        "№",
+        "ID Клиента",
+        "Telegram ID",
+        "Username",
+        "Имя Фамилия",
+        "Кошелек для выплаты",
+        "Сеть",
+        "Сумма к отправке (USDT)",
+        "Дневной доход (USDT)",
+        "Всего заработано (USDT)",
+        "Статус кошелька",
+        "Дата регистрации",
+    ])
+
+    disperse_lines = []
+    idx = 1
+    for it in items:
+        status_wallet = "ГОТОВ К ВЫПЛАТЕ" if it["has_wallet"] else "⚠️ КОШЕЛЕК НЕ УКАЗАН"
+        writer.writerow([
+            idx,
+            format_display_id(it["id"], "US"),
+            it["telegram_id"],
+            f"@{it['username']}" if it["username"] else "нет",
+            it["full_name"],
+            it["wallet_address"] if it["has_wallet"] else "НЕ УКАЗАН",
+            it["network"],
+            f"{it['balance']:.2f}",
+            f"{it['daily_yield']:.2f}",
+            f"{it['total_earned']:.2f}",
+            status_wallet,
+            format_dt(it["created_at"]),
+        ])
+        if it["has_wallet"] and it["balance"] > 0:
+            disperse_lines.append(f"{it['wallet_address']} {it['balance']:.2f}")
+        idx += 1
+
+    csv_data = output.getvalue().encode("utf-8-sig")
+    today_str = datetime.utcnow().strftime("%Y-%m-%d")
+    csv_file = BufferedInputFile(csv_data, filename=f"vyplaty_segodnya_{today_str}.csv")
+
+    disperse_text = ""
+    if disperse_lines:
+        sample_lines = disperse_lines[:12]
+        disperse_snippet = "\n".join(sample_lines)
+        if len(disperse_lines) > 12:
+            disperse_snippet += f"\n... и еще {len(disperse_lines) - 12} получателей"
+        disperse_text = (
+            f"\n\n📋 <b>СТРОКА ДЛЯ МАССОВОЙ ОТПРАВКИ (DISPERSE.APP / BULKSENDER):</b>\n"
+            f"<i>Скопируйте в 1 клик для отправки всей суммы одной транзакцией:</i>\n"
+            f"<code>{html_escape(disperse_snippet)}</code>"
+        )
+
+    has_missing = registry["missing_wallet_users"] > 0
+    caption = (
+        f"📊 <b>РЕЕСТР ВЫПЛАТ НА СЕГОДНЯ ({today_str})</b> 💸\n\n"
+        f"<blockquote>👥 <b>Всего получателей:</b> <code>{registry['total_users']} чел.</code>\n"
+        f"✅ <b>С привязанным кошельком:</b> <code>{registry['payable_users']} чел.</code>\n"
+        f"⚠️ <b>Без кошелька:</b> <code>{registry['missing_wallet_users']} чел.</code>\n\n"
+        f"💰 <b>ОБЩАЯ СУММА К ВЫПЛАТЕ:</b> <b>{registry['total_amount']:,.2f} USDT</b>\n"
+        f"├─ Готово к моментальной отправке: <b>{registry['payable_amount']:,.2f} USDT</b>\n"
+        f"└─ Ожидает привязки кошелька: <b>{registry['missing_wallet_amount']:,.2f} USDT</b></blockquote>"
+        f"{disperse_text}"
+    )
+
+    await callback.message.answer_document(
+        document=csv_file,
+        caption=caption,
+        reply_markup=payout_registry_actions_kb(has_missing_wallets=has_missing),
+        parse_mode="HTML"
+    )
+
+
+@router.callback_query(F.data == "admin:create_payout_run")
+async def admin_create_payout_run_handler(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    run = await db.create_payout_run()
+    if not run.get("id"):
+        await callback.answer("Нет пользователей с балансом и кошельком", show_alert=True)
+        return
+    text = (
+        f"⚡ <b>Сформирован рейс выплат #{run['id']}</b>\n\n"
+        f"<blockquote>👥 Получателей: <b>{run['users_count']} чел.</b>\n"
+        f"💰 Сумма: <b>{run['total_amount']:,.2f} USDT</b></blockquote>\n\n"
+        "После отправки средств через Disperse или биржу нажмите кнопку ниже, "
+        "чтобы списать балансы и разослать инвесторам уведомления."
+    )
+    await callback.message.answer(text, reply_markup=payout_run_kb(run["id"]), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin_payout_paid:"))
+async def admin_payout_paid_handler(callback: CallbackQuery, bot: Bot):
+    if not is_admin(callback.from_user.id):
+        return
+    run_id = int(callback.data.split(":")[1])
+    items = await db.get_payout_items(run_id)
+    await db.mark_payout_run_paid(run_id)
+    await callback.answer("Рейс выплат отмечен как оплаченный!")
+
+    notified = 0
+    for it in items:
+        try:
+            user = await db.get_user(it["telegram_id"])
+            lang = user.get("language", "ru") if user else "ru"
+            msg = {
+                "ru": f"🎉 <b>Ваша выплата отправлена!</b> 💸\n\nСумма: <b>{it['amount']:,.2f} USDT</b>\nКошелек: <code>{it['wallet_address']}</code>\n\nСредства успешно переведены на ваш адрес!",
+                "en": f"🎉 <b>Your payout has been sent!</b> 💸\n\nAmount: <b>{it['amount']:,.2f} USDT</b>\nWallet: <code>{it['wallet_address']}</code>\n\nFunds transferred successfully!",
+                "es": f"🎉 <b>¡Tu cobro ha sido enviado!</b> 💸\n\nMonto: <b>{it['amount']:,.2f} USDT</b>\nBilletera: <code>{it['wallet_address']}</code>\n\n¡Fondos transferidos!",
+            }.get(lang, "Ваша выплата отправлена!")
+            await bot.send_message(it["telegram_id"], msg, parse_mode="HTML")
+            notified += 1
+        except Exception:
+            pass
+
+    await callback.message.answer(
+        f"✅ <b>Рейс выплат #{run_id} успешно завершен!</b>\n\n"
+        f"Балансы списаны, отправлено уведомлений пользователям: {notified}/{len(items)}.",
+        reply_markup=admin_panel_kb(),
+        parse_mode="HTML"
+    )
+
+
+@router.callback_query(F.data == "admin:remind_missing_wallets")
+async def admin_remind_missing_wallets_handler(callback: CallbackQuery, bot: Bot):
+    if not is_admin(callback.from_user.id):
+        return
+    registry = await db.get_today_payout_registry()
+    count = 0
+    for it in registry["items"]:
+        if not it["has_wallet"] and it["balance"] > 0:
+            try:
+                user = await db.get_user(it["telegram_id"])
+                lang = user.get("language", "ru") if user else "ru"
+                msg = {
+                    "ru": f"⚠️ <b>Уважаемый инвестор!</b>\n\nНа вашем балансе накопилось <b>{it['balance']:,.2f} USDT</b>, готовых к выплате.\n\nПожалуйста, укажите ваш USDT кошелек в профиле («Личный кабинет» ➔ «💳 Кошелек выплат»), чтобы мы могли отправить вам начисления!",
+                    "en": f"⚠️ <b>Dear Investor!</b>\n\nYou have <b>{it['balance']:,.2f} USDT</b> ready for payout on your balance.\n\nPlease link your USDT payout wallet in your dashboard so we can send your dividends!",
+                    "es": f"⚠️ <b>¡Estimado Inversor!</b>\n\nTienes <b>{it['balance']:,.2f} USDT</b> listos para cobro.\n\n¡Por favor vincula tu billetera USDT en tu panel para enviarte tus dividendos!",
+                }.get(lang, "Пожалуйста, привяжите ваш кошелек для выплат!")
+                await bot.send_message(it["telegram_id"], msg, parse_mode="HTML")
+                count += 1
+            except Exception:
+                pass
+    await callback.answer(f"Напоминания отправлены {count} инвесторам!", show_alert=True)
+
+
+@router.message(F.text.startswith("/addbalance"))
+async def admin_add_balance_cmd(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+    parts = message.text.strip().split()
+    if len(parts) < 3:
+        await message.answer(
+            "Формат команды: <code>/addbalance &lt;ID_или_Telegram_ID&gt; &lt;Сумма_USDT&gt;</code>\n\n"
+            "Пример начисления: <code>/addbalance 14251 100</code>\n"
+            "Пример списания: <code>/addbalance 14251 -50</code>",
+            parse_mode="HTML"
+        )
+        return
+    target = parts[1].replace("#", "").replace("US-", "").replace("us-", "")
+    try:
+        amount = float(parts[2].replace(",", "."))
+    except ValueError:
+        await message.answer("❌ Неверная сумма. Введите число.")
+        return
+
+    user = None
+    if target.isdigit():
+        uid = int(target)
+        user = await db.get_user(uid)
+        if not user:
+            user = await db.get_user_by_id(uid)
+
+    if not user:
+        await message.answer(f"❌ Пользователь с идентификатором {target} не найден.")
+        return
+
+    await db.update_user_balance(user["id"], amount)
+    action_type = "Пополнение баланса" if amount > 0 else "Списание с баланса"
+    await db.create_transaction(user["id"], amount, "admin_adjustment", f"Корректировка администратора: {amount:+.2f} USDT")
+
+    new_user = await db.get_user_by_id(user["id"])
+    await message.answer(
+        f"✅ <b>{action_type} выполнено!</b>\n\n"
+        f"👤 Пользователь: {html_escape(user['full_name'])} (@{user['username'] or '—'})\n"
+        f"🆔 ID: <code>#{format_display_id(user['id'], 'US')}</code> (TG: <code>{user['telegram_id']}</code>)\n"
+        f"💵 Изменение: <b>{amount:+.2f} USDT</b>\n"
+        f"💰 Новый баланс: <b>{new_user['balance']:.2f} USDT</b>",
+        parse_mode="HTML"
+    )
+
+
+
+@router.callback_query(F.data == "admin:export_backup")
+async def admin_export_backup_handler(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    await callback.answer("Создание резервной копии...")
+    await callback.message.answer("⏳ <b>Экспорт базы данных...</b> Создается полный JSON-дамп со всеми балансами и контрактами.", parse_mode="HTML")
+
+    from scripts.migrate import export_database, JSONDateTimeEncoder
+    from bot.config import DATABASE_URL
+    import json
+
+    try:
+        backup = await export_database(DATABASE_URL)
+        json_bytes = json.dumps(backup, ensure_ascii=False, indent=2, cls=JSONDateTimeEncoder).encode("utf-8")
+        now_str = datetime.utcnow().strftime("%Y%m%d_%H%M")
+        file = BufferedInputFile(json_bytes, filename=f"backup_eldorado_{now_str}.json")
+
+        total_users = len(backup.get("tables", {}).get("users", []))
+        total_purchases = len(backup.get("tables", {}).get("purchases", []))
+
+        await callback.message.answer_document(
+            document=file,
+            caption=(
+                f"💾 <b>Полный бэкап базы данных El Dorado</b>\n\n"
+                f"<blockquote>👥 Пользователей: <b>{total_users}</b>\n"
+                f"📦 Контрактов: <b>{total_purchases}</b>\n"
+                f"📅 Дата: <b>{now_str} UTC</b></blockquote>\n\n"
+                f"💡 <b>Для миграции на новый сервер:</b>\n"
+                f"<code>python scripts/migrate.py import --input {file.filename} --target NEW_DATABASE_URL</code>"
+            ),
+            parse_mode="HTML"
+        )
+    except Exception as e:
+        await callback.message.answer(f"❌ Ошибка при создании бэкапа: {html_escape(str(e))}")
+
+
+# ═══════════════════════════════════════════
+# IN-BOT DATABASE RESTORE / IMPORT (ZERO TERMINAL)
+# ═══════════════════════════════════════════
+
+@router.callback_query(F.data == "admin:import_backup")
+async def admin_import_backup_prompt_handler(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        return
+    await state.set_state(BackupImportStates.waiting_file)
+    await callback.message.edit_text(
+        "📤 <b>Восстановление базы данных из бэкапа</b>\n\n"
+        "Отправьте мне JSON-файл резервной копии (например: <code>backup_eldorado_*.json</code>), "
+        "который вы сохранили ранее через кнопку «💾 Скачать бэкап базы».\n\n"
+        "✨ <b>Полная автоматизация без терминала:</b>\n"
+        "├─ База данных обновится прямо через Telegram\n"
+        "├─ Все балансы, контракты и рефералы будут бережно сохранены\n"
+        "└─ Дубликаты не перезапишутся, последовательности ID синхронизируются\n\n"
+        "<i>Отправьте файл как документ в чат или нажмите кнопку отмены:</i>",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="❌ Отмена", callback_data="admin:cancel_import")]
+        ]),
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "admin:cancel_import")
+async def admin_cancel_import_handler(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        return
+    await state.clear()
+    await callback.message.edit_text(
+        "🚫 Импорт базы данных отменен.",
+        reply_markup=admin_panel_kb(),
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.message(BackupImportStates.waiting_file, F.document)
+async def admin_import_backup_file_handler(message: Message, state: FSMContext, bot: Bot):
+    if not is_admin(message.from_user.id):
+        return
+    doc = message.document
+    if not (doc.file_name and doc.file_name.lower().endswith(".json")):
+        await message.answer("❌ Файл должен иметь расширение <b>.json</b>! Попробуйте снова или нажмите отмену.", parse_mode="HTML")
+        return
+
+    status_msg = await message.answer("⏳ <b>Загрузка и проверка бэкапа...</b> Пожалуйста, подождите.", parse_mode="HTML")
+
+    from io import BytesIO
+    import json
+    from scripts.migrate import import_database
+    from bot.config import DATABASE_URL
+
+    try:
+        file_io = BytesIO()
+        await bot.download(doc.file_id, destination=file_io)
+        file_io.seek(0)
+        backup_content = file_io.read().decode("utf-8")
+        backup_data = json.loads(backup_content)
+
+        if "tables" not in backup_data:
+            await status_msg.edit_text("❌ Некорректный формат файла бэкапа (отсутствует секция <code>tables</code>).")
+            return
+
+        await status_msg.edit_text("⚙️ <b>Импорт данных в PostgreSQL...</b> Восстанавливаем пользователей и контракты.", parse_mode="HTML")
+
+        await import_database(DATABASE_URL, backup_data, wipe_first=False)
+
+        tables = backup_data.get("tables", {})
+        users_count = len(tables.get("users", []))
+        purchases_count = len(tables.get("purchases", []))
+        tx_count = len(tables.get("transactions", []))
+
+        await state.clear()
+        await status_msg.edit_text(
+            f"✅ <b>База данных успешно восстановлена!</b>\n\n"
+            f"<blockquote>👥 Пользователей обработано: <b>{users_count}</b>\n"
+            f"📦 Контрактов восстановлено: <b>{purchases_count}</b>\n"
+            f"💳 Транзакций: <b>{tx_count}</b></blockquote>\n\n"
+            f"🎉 <i>Все данные синхронизированы без перезагрузки и терминала. Бот полностью готов к работе!</i>",
+            reply_markup=admin_panel_kb(),
+            parse_mode="HTML"
+        )
+    except Exception as e:
+        await status_msg.edit_text(f"❌ <b>Ошибка при восстановлении базы:</b>\n<code>{html_escape(str(e))}</code>", parse_mode="HTML")
+
+
+# ═══════════════════════════════════════════
+# DATABASE RESET CONFIRMATION
+# ═══════════════════════════════════════════
+
+@router.callback_query(F.data == "admin:reset_confirm")
+async def admin_reset_confirm_handler(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    await callback.message.edit_text(
+        "🧨 <b>ВНИМАНИЕ! СБРОС БАЗЫ ДАННЫХ</b>\n\n"
+        "Это действие удалит всех пользователей, заказы, начисления и транзакции!\n"
+        "Тарифы и настройки останутся сохранены.\n\n"
+        "Вы уверены, что хотите выполнить сброс перед официальным запуском?",
+        reply_markup=reset_confirm_kb(),
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "admin:reset_execute")
+async def admin_reset_execute_handler(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    # Truncate tables preserving packages and settings
+    async with db.pool.acquire() as conn:
+        await conn.execute("""
+            TRUNCATE TABLE support_messages, support_tickets, payout_items, payout_runs, transactions, purchases, users CASCADE;
+        """)
+        # Reset serial sequences with multi-thousand social proof baselines
+        baseline_sequences = {
+            "users": 14250,
+            "purchases": 28430,
+            "support_tickets": 19350,
+            "transactions": 45200,
+            "payout_runs": 1280,
+            "payout_items": 5420,
+            "support_messages": 38100,
+        }
+        for table, start_val in baseline_sequences.items():
+            has_serial = await conn.fetchval(f"SELECT pg_get_serial_sequence('{table}', 'id')")
+            if has_serial:
+                await conn.execute(f"SELECT setval('{has_serial}', {start_val}, false)")
+
+    await callback.message.edit_text(
+        "✅ <b>База данных успешно очищена для чистого старта.</b>\n"
+        "Все тестовые пользователи и контракты удалены. Тарифы и настройки сохранены.",
+        reply_markup=admin_panel_kb(),
+        parse_mode="HTML"
+    )
+    await callback.answer("Сброс выполнен")
+
+

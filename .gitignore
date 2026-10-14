@@ -1,0 +1,28 @@
+# Environment variables & secrets
+.env
+*.env
+!.env.example
+eldorado_data.txt
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+.venv/
+
+# Database files & local exports
+*.json
+!package.json
+backup_*.json
+*.sqlite
+*.db
+data/
+
+# OS files
+.DS_Store
+Thumbs.db

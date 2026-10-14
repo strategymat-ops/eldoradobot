@@ -1,0 +1,390 @@
+from aiogram.types import (
+    InlineKeyboardMarkup, InlineKeyboardButton,
+    ReplyKeyboardMarkup, KeyboardButton
+)
+from bot.locales import get_text
+
+
+# ===========================================
+# MAIN MENU
+# ===========================================
+
+def main_menu_kb(lang: str = "ru") -> ReplyKeyboardMarkup:
+    """Sticky reply keyboard for main menu."""
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [
+                KeyboardButton(text=get_text(lang, "btn_miners")),
+                KeyboardButton(text=get_text(lang, "btn_wallet")),
+            ],
+            [
+                KeyboardButton(text=get_text(lang, "btn_profile")),
+                KeyboardButton(text=get_text(lang, "btn_contracts")),
+            ],
+            [
+                KeyboardButton(text=get_text(lang, "btn_balance")),
+                KeyboardButton(text=get_text(lang, "btn_referral")),
+            ],
+            [
+                KeyboardButton(text=get_text(lang, "btn_support")),
+                KeyboardButton(text=get_text(lang, "btn_help")),
+            ],
+            [
+                KeyboardButton(text=get_text(lang, "btn_lang")),
+            ],
+        ],
+        resize_keyboard=True,
+        is_persistent=True
+    )
+
+
+def admin_menu_kb(lang: str = "ru") -> ReplyKeyboardMarkup:
+    """Sticky reply keyboard for admin menu."""
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [
+                KeyboardButton(text=get_text(lang, "btn_miners")),
+                KeyboardButton(text=get_text(lang, "btn_wallet")),
+            ],
+            [
+                KeyboardButton(text=get_text(lang, "btn_profile")),
+                KeyboardButton(text=get_text(lang, "btn_contracts")),
+            ],
+            [
+                KeyboardButton(text=get_text(lang, "btn_balance")),
+                KeyboardButton(text=get_text(lang, "btn_referral")),
+            ],
+            [
+                KeyboardButton(text=get_text(lang, "btn_support")),
+                KeyboardButton(text=get_text(lang, "btn_help")),
+            ],
+            [
+                KeyboardButton(text=get_text(lang, "btn_lang")),
+                KeyboardButton(text=get_text(lang, "btn_admin")),
+            ],
+        ],
+        resize_keyboard=True,
+        is_persistent=True
+    )
+
+
+def lang_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🇷🇺 Русский", callback_data="lang:ru")],
+        [InlineKeyboardButton(text="🇬🇧 English", callback_data="lang:en")],
+        [InlineKeyboardButton(text="🇪🇸 Español", callback_data="lang:es")],
+    ])
+
+def profile_kb(lang: str = "ru") -> InlineKeyboardMarkup:
+    """Keyboard for profile to set wallet address."""
+    set_wallet_btn = {
+        "ru": "💳 Указать кошелек для выплат",
+        "en": "💳 Set Payout Wallet",
+        "es": "💳 Configurar Billetera de Cobro",
+    }.get(lang, "💳 Указать кошелек для выплат")
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=set_wallet_btn, callback_data="profile:set_wallet")],
+        [InlineKeyboardButton(text=get_text(lang, "btn_miners"), callback_data="packages_list")],
+    ])
+
+
+# ===========================================
+# PACKAGES
+# ===========================================
+
+def packages_list_kb(packages: list[dict]) -> InlineKeyboardMarkup:
+    buttons = []
+    for pkg in packages:
+        buttons.append([
+            InlineKeyboardButton(
+                text=f"{pkg['emoji']} {pkg['name']} — {pkg['price']:.0f} USDT",
+                callback_data=f"pkg:{pkg['id']}"
+            )
+        ])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def package_detail_kb(package_id: int, lang: str = "ru") -> InlineKeyboardMarkup:
+    calc_text = {
+        "ru": "🧮 Калькулятор прибыли",
+        "en": "🧮 Profit Calculator",
+        "es": "🧮 Calculadora de Ganancias",
+    }.get(lang, "🧮 Калькулятор прибыли")
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=get_text(lang, "btn_buy"), callback_data=f"buy:{package_id}")],
+        [InlineKeyboardButton(text=calc_text, callback_data=f"calc:{package_id}")],
+        [InlineKeyboardButton(text=get_text(lang, "btn_wallet"), callback_data=f"profile:set_wallet:buy:{package_id}")],
+        [InlineKeyboardButton(text=get_text(lang, "btn_back_miners"), callback_data="packages_list")],
+    ])
+
+
+def calculator_back_kb(package_id: int, lang: str = "ru") -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=get_text(lang, "btn_buy"), callback_data=f"buy:{package_id}")],
+        [InlineKeyboardButton(text="◀️ Назад к описанию", callback_data=f"pkg:{package_id}")],
+    ])
+
+
+def payment_confirm_kb(purchase_id: int, wallets: list[dict] | None = None) -> InlineKeyboardMarkup:
+    buttons = []
+    # One button per active wallet to copy the address
+    for w in (wallets or []):
+        net = w.get("network", "")
+        addr = w.get("address", "")
+        label = w.get("label") or net
+        buttons.append([InlineKeyboardButton(
+            text=f"📋 {label} — скопировать адрес",
+            callback_data=f"copy_wallet:{w['id']}:{purchase_id}"
+        )])
+    buttons.append([InlineKeyboardButton(text="📸 Отправить подтверждение оплаты", callback_data=f"send_proof:{purchase_id}")])
+    buttons.append([InlineKeyboardButton(text="❌ Отменить", callback_data=f"cancel_purchase:{purchase_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def wallet_required_kb(package_id: int, lang: str = "ru") -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=get_text(lang, "btn_wallet"), callback_data=f"profile:set_wallet:buy:{package_id}")],
+        [InlineKeyboardButton(text=get_text(lang, "btn_back_miners"), callback_data=f"pkg:{package_id}")],
+    ])
+
+
+def wallet_saved_next_kb(package_id: int | None = None, lang: str = "ru") -> InlineKeyboardMarkup:
+    buttons = []
+    if package_id:
+        buttons.append([InlineKeyboardButton(text=get_text(lang, "btn_buy"), callback_data=f"buy:{package_id}")])
+    buttons.append([InlineKeyboardButton(text=get_text(lang, "btn_miners"), callback_data="packages_list")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+# ===========================================
+# ADMIN
+# ===========================================
+
+def admin_panel_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⏳ Ожидающие оплаты", callback_data="admin:pending")],
+        [InlineKeyboardButton(text="🏰 Тарифы", callback_data="admin:packages")],
+        [InlineKeyboardButton(text="🎁 Реферальная программа", callback_data="admin:referral")],
+        [InlineKeyboardButton(text="💳 Кошельки для оплаты", callback_data="admin:wallets")],
+        [InlineKeyboardButton(text="🏰 Начислить daily rewards", callback_data="admin:accrue")],
+        [InlineKeyboardButton(text="👥 Все пользователи", callback_data="admin:users")],
+        [InlineKeyboardButton(text="📊 Статистика", callback_data="admin:stats")],
+        [InlineKeyboardButton(text="📢 Рассылка", callback_data="admin:broadcast")],
+        [InlineKeyboardButton(text="📊 Реестр выплат на сегодня (CSV)", callback_data="admin:today_payouts_csv")],
+        [InlineKeyboardButton(text="💾 Скачать бэкап базы (JSON)", callback_data="admin:export_backup")],
+        [InlineKeyboardButton(text="📤 Восстановить базу из файла", callback_data="admin:import_backup")],
+        [InlineKeyboardButton(text="🧨 Сброс базы перед запуском", callback_data="admin:reset_confirm")],
+    ])
+
+
+def admin_purchase_kb(purchase_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"admin_confirm:{purchase_id}"),
+            InlineKeyboardButton(text="❌ Отклонить", callback_data=f"admin_reject:{purchase_id}"),
+        ],
+    ])
+
+
+def admin_packages_kb(packages: list[dict]) -> InlineKeyboardMarkup:
+    buttons = []
+    for pkg in packages:
+        status = "✅" if pkg.get("is_active") else "⛔"
+        buttons.append([
+            InlineKeyboardButton(
+                text=f"{status} {pkg['emoji']} {pkg['name']} — {pkg['price']:.0f} USDT",
+                callback_data=f"admin_pkg:{pkg['id']}"
+            )
+        ])
+    buttons.append([InlineKeyboardButton(text="➕ Создать новый тариф", callback_data="admin_pkg_add")])
+    buttons.append([InlineKeyboardButton(text="🔙 В админ-панель", callback_data="admin:panel")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def admin_package_edit_kb(package_id: int, is_active: int = 1) -> InlineKeyboardMarkup:
+    toggle_text = "⛔ Выключить тариф" if is_active else "✅ Включить тариф"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="💵 Цена", callback_data=f"admin_pkg_edit:{package_id}:price"),
+            InlineKeyboardButton(text="📈 %/день", callback_data=f"admin_pkg_edit:{package_id}:daily_percent"),
+        ],
+        [
+            InlineKeyboardButton(text="♾ Срок: Бессрочно", callback_data=f"admin_pkg_edit:{package_id}:infinite_info"),
+            InlineKeyboardButton(text="🎁 Реф %", callback_data=f"admin_pkg_edit:{package_id}:referral_percent"),
+        ],
+        [
+            InlineKeyboardButton(text="✏️ Название", callback_data=f"admin_pkg_edit:{package_id}:name"),
+            InlineKeyboardButton(text="👑 Эмодзи", callback_data=f"admin_pkg_edit:{package_id}:emoji"),
+        ],
+        [
+            InlineKeyboardButton(text="📝 Описание", callback_data=f"admin_pkg_edit:{package_id}:description"),
+            InlineKeyboardButton(text="🔢 Позиция (Sort)", callback_data=f"admin_pkg_edit:{package_id}:sort_order"),
+        ],
+        [InlineKeyboardButton(text="🏰 Витрина / текст бонусов", callback_data=f"admin_pkg_edit:{package_id}:features")],
+        [InlineKeyboardButton(text=toggle_text, callback_data=f"admin_pkg_toggle:{package_id}")],
+        [InlineKeyboardButton(text="🗑️ Удалить тариф", callback_data=f"admin_pkg_del:{package_id}")],
+        [InlineKeyboardButton(text="🔙 К тарифам", callback_data="admin:packages")],
+    ])
+
+
+
+def admin_package_delete_confirm_kb(package_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🧨 Да, удалить тариф", callback_data=f"admin_pkg_del_confirm:{package_id}")],
+        [InlineKeyboardButton(text="🔙 Отмена", callback_data=f"admin_pkg:{package_id}")],
+    ])
+
+
+def admin_broadcast_confirm_kb(total_users: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"🚀 Запустить рассылку ({total_users} чел.)", callback_data="admin_broadcast:confirm")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_broadcast:cancel")],
+    ])
+
+
+def admin_wallet_network_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🟡 USDT (BEP-20 / BNB Chain)", callback_data="admin_w_net:USDT (BEP-20)")],
+        [InlineKeyboardButton(text="🔷 USDT (ERC-20 / Ethereum)", callback_data="admin_w_net:USDT (ERC-20)")],
+        [InlineKeyboardButton(text="✍️ Другая сеть (ввести текстом)", callback_data="admin_w_net:custom")],
+        [InlineKeyboardButton(text="🔙 Отмена", callback_data="admin:wallets")],
+    ])
+
+
+
+def admin_referral_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🎁 Множитель выплат", callback_data="admin_ref_edit:referral_bonus_multiplier")],
+        [InlineKeyboardButton(text="🏰 Дни за нового участника", callback_data="admin_ref_edit:referral_join_extension_days")],
+        [InlineKeyboardButton(text="🏰 Заголовок витрины", callback_data="admin_ref_edit:referral_headline_ru")],
+        [InlineKeyboardButton(text="🔙 В админ-панель", callback_data="admin:panel")],
+    ])
+
+
+def payout_run_kb(run_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Пометить выплату отправленной", callback_data=f"admin_payout_paid:{run_id}")],
+        [InlineKeyboardButton(text="🔙 В админ-панель", callback_data="admin:panel")],
+    ])
+
+
+def reset_confirm_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🧨 Да, удалить старые данные", callback_data="admin:reset_execute")],
+        [InlineKeyboardButton(text="🔙 Отмена", callback_data="admin:panel")],
+    ])
+
+
+def admin_wallets_kb(wallets: list[dict]) -> InlineKeyboardMarkup:
+    """List all payment wallets with direct manage/edit options."""
+    buttons = []
+    for w in wallets:
+        status = "🟢" if w.get("is_active") else "⛔"
+        net = w.get("network", "")
+        addr = w.get("address", "")
+        short_addr = addr[:8] + "..." + addr[-6:] if len(addr) > 16 else addr
+        label = w.get("label") or net
+        buttons.append([
+            InlineKeyboardButton(
+                text=f"{status} {label} ({net}) — {short_addr}",
+                callback_data=f"admin_w_manage:{w['id']}"
+            )
+        ])
+        buttons.append([
+            InlineKeyboardButton(text="✏️ Настроить / Изменить", callback_data=f"admin_w_manage:{w['id']}"),
+            InlineKeyboardButton(text="🔄 Вкл/Выкл", callback_data=f"admin_wallet_toggle:{w['id']}"),
+            InlineKeyboardButton(text="🗑 Удалить", callback_data=f"admin_wallet_delete:{w['id']}"),
+        ])
+    buttons.append([InlineKeyboardButton(text="➕ Добавить кошелёк", callback_data="admin_wallet_add")])
+    buttons.append([InlineKeyboardButton(text="🔙 В админ-панель", callback_data="admin:panel")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def admin_wallet_manage_kb(wallet: dict) -> InlineKeyboardMarkup:
+    """Full settings and editor for a specific payment wallet."""
+    status_btn = "⛔ Выключить (скрыть)" if wallet.get("is_active") else "🟢 Включить (показывать)"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="✏️ Изменить адрес", callback_data=f"admin_w_edit:{wallet['id']}:address"),
+            InlineKeyboardButton(text="🏷 Изменить подпись", callback_data=f"admin_w_edit:{wallet['id']}:label"),
+        ],
+        [
+            InlineKeyboardButton(text="🌐 Сменить сеть", callback_data=f"admin_w_edit:{wallet['id']}:network"),
+            InlineKeyboardButton(text=status_btn, callback_data=f"admin_wallet_toggle:{wallet['id']}"),
+        ],
+        [
+            InlineKeyboardButton(text="📷 Показать QR-код", callback_data=f"admin_w_qr:{wallet['id']}"),
+            InlineKeyboardButton(text="🗑 Удалить кошелёк", callback_data=f"admin_wallet_delete:{wallet['id']}"),
+        ],
+        [InlineKeyboardButton(text="🔙 К списку кошельков", callback_data="admin:wallets")],
+    ])
+
+
+def admin_wallet_edit_network_kb(wallet_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🟡 USDT (BEP-20 / BNB Chain)", callback_data=f"admin_w_setnet:{wallet_id}:USDT (BEP-20)")],
+        [InlineKeyboardButton(text="🔷 USDT (ERC-20 / Ethereum)", callback_data=f"admin_w_setnet:{wallet_id}:USDT (ERC-20)")],
+        [InlineKeyboardButton(text="🔴 USDT (TRC-20 / Tron)", callback_data=f"admin_w_setnet:{wallet_id}:USDT (TRC-20)")],
+        [InlineKeyboardButton(text="💎 TON (The Open Network)", callback_data=f"admin_w_setnet:{wallet_id}:USDT (TON)")],
+        [InlineKeyboardButton(text="🔙 Отмена", callback_data=f"admin_w_manage:{wallet_id}")],
+    ])
+
+
+def payout_registry_actions_kb(has_missing_wallets: bool = False) -> InlineKeyboardMarkup:
+    buttons = [
+        [
+            InlineKeyboardButton(text="📥 Обновить и скачать CSV", callback_data="admin:today_payouts_csv"),
+            InlineKeyboardButton(text="⚡️ Сформировать транзакционный рейс", callback_data="admin:create_payout_run"),
+        ]
+    ]
+    if has_missing_wallets:
+        buttons.append([
+            InlineKeyboardButton(text="📢 Напомнить участникам указать кошелёк", callback_data="admin:remind_missing_wallets")
+        ])
+    buttons.append([InlineKeyboardButton(text="🔙 В админ-панель", callback_data="admin:panel")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+
+def admin_users_nav_kb(offset: int, total: int, per_page: int = 10) -> InlineKeyboardMarkup:
+    buttons = []
+    nav = []
+    if offset > 0:
+        nav.append(InlineKeyboardButton(text="◀️ Назад", callback_data=f"admin_users_page:{offset - per_page}"))
+    if offset + per_page < total:
+        nav.append(InlineKeyboardButton(text="Вперёд ▶️", callback_data=f"admin_users_page:{offset + per_page}"))
+    if nav:
+        buttons.append(nav)
+    buttons.append([InlineKeyboardButton(text="🔙 В админ-панель", callback_data="admin:panel")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def admin_ticket_kb(ticket_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="💬 Ответить", callback_data=f"admin_reply_ticket:{ticket_id}"),
+            InlineKeyboardButton(text="❌ Закрыть тикет", callback_data=f"admin_close_ticket:{ticket_id}"),
+        ],
+    ])
+
+
+# ===========================================
+# REFERRAL
+# ===========================================
+
+def referral_kb(bot_username: str, referral_code: str) -> InlineKeyboardMarkup:
+    ref_link = f"https://t.me/{bot_username}?start=ref_{referral_code}"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📋 Скопировать ссылку", url=ref_link)],
+        [InlineKeyboardButton(text="👥 Мои рефералы", callback_data="my_referrals")],
+    ])
+
+
+# ===========================================
+# COMMON
+# ===========================================
+
+def back_to_menu_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🏠 В главное меню", callback_data="main_menu")],
+    ])

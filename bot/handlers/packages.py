@@ -1,0 +1,479 @@
+from aiogram import Router, F
+from aiogram.types import Message, CallbackQuery
+from aiogram.types.input_file import BufferedInputFile
+import asyncio
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup, any_state
+from aiogram.filters import StateFilter
+
+from bot import database as db
+from bot.config import ADMIN_IDS, ERC20_USDT_WALLET, BEP20_USDT_WALLET
+from bot.keyboards import (
+    packages_list_kb,
+    package_detail_kb,
+    calculator_back_kb,
+    payment_confirm_kb,
+    admin_purchase_kb,
+    wallet_required_kb,
+)
+from bot.locales import get_text
+from bot.utils import html_escape, is_erc20_wallet, is_evm_wallet, get_explorer_tx_url, format_progress_bar, format_display_id
+
+router = Router()
+
+
+class PaymentStates(StatesGroup):
+    waiting_proof = State()
+
+
+@router.message(F.text.in_([get_text("ru", "btn_miners"), get_text("en", "btn_miners"), get_text("es", "btn_miners")]), StateFilter(any_state))
+async def show_packages(message: Message, state: FSMContext):
+    await state.clear()
+    user = await db.get_user(message.from_user.id)
+    lang = user.get("language", "ru") if user else "ru"
+    
+    packages = await db.get_packages()
+    if not packages:
+        await message.answer("😔")
+        return
+
+    msg = await message.answer("🔄 <code>[━━        ] 20%</code>\nConnecting to nodes...", parse_mode="HTML")
+    await asyncio.sleep(0.3)
+    await msg.edit_text("🔄 <code>[━━━━━     ] 50%</code>\nFetching hash rates...", parse_mode="HTML")
+    await asyncio.sleep(0.3)
+    await msg.edit_text("🔄 <code>[━━━━━━━━━━] 100%</code>\nSynchronized.", parse_mode="HTML")
+    await asyncio.sleep(0.3)
+    
+    text = get_text(lang, "miners_title")
+    await msg.delete()
+    await message.answer(text, reply_markup=packages_list_kb(packages), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "packages_list")
+async def show_packages_callback(callback: CallbackQuery):
+    user = await db.get_user(callback.from_user.id)
+    lang = user.get("language", "ru") if user else "ru"
+    
+    packages = await db.get_packages()
+    if not packages:
+        await callback.answer("😔", show_alert=True)
+        return
+
+    text = get_text(lang, "miners_title")
+    await callback.message.edit_text(text, reply_markup=packages_list_kb(packages), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("pkg:"))
+async def show_package_detail(callback: CallbackQuery):
+    user = await db.get_user(callback.from_user.id)
+    lang = user.get("language", "ru") if user else "ru"
+    
+    package_id = int(callback.data.split(":")[1])
+    pkg = await db.get_package(package_id)
+
+    if not pkg:
+        await callback.answer("Error", show_alert=True)
+        return
+
+    # Split description by " / " for multi-language support
+    desc_parts = pkg['description'].split(' / ')
+    if lang == 'ru':
+        desc = desc_parts[0] if len(desc_parts) > 0 else pkg['description']
+    elif lang == 'en':
+        desc = desc_parts[1] if len(desc_parts) > 1 else desc_parts[0]
+    else:  # es
+        desc = desc_parts[2] if len(desc_parts) > 2 else desc_parts[-1]
+
+    text = get_text(
+        lang, "miner_detail",
+        name=f"{pkg['emoji']} {pkg['name']}",
+        desc=desc,
+        features=pkg['features'],
+        days=pkg['duration_days'],
+        price=pkg['price']
+    )
+
+    await callback.message.edit_text(
+        text,
+        reply_markup=package_detail_kb(package_id, lang),
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("calc:"))
+async def calculate_roi(callback: CallbackQuery):
+    package_id = int(callback.data.split(":")[1])
+    pkg = await db.get_package(package_id)
+    user = await db.get_user(callback.from_user.id)
+    lang = user.get("language", "ru") if user else "ru"
+
+    if not pkg:
+        await callback.answer("Тариф не найден", show_alert=True)
+        return
+
+    price = float(pkg.get("price") or 0)
+    daily_percent = float(pkg.get("daily_percent") or 0)
+    referral_percent = float(pkg.get("referral_percent") or 0)
+
+    daily_profit = price * daily_percent / 100
+    weekly_profit = daily_profit * 7
+    monthly_profit = daily_profit * 30
+    annual_profit = daily_profit * 365
+    apy_percent = daily_percent * 365
+
+    progress = format_progress_bar(min(100.0, apy_percent / 3.65), 10)
+
+    calc_headers = {
+        "ru": (
+            f"🧮 <b>КАЛЬКУЛЯТОР ДОХОДНОСТИ — {html_escape(pkg.get('emoji', '📦'))} {html_escape(pkg['name'])}</b> ⚜️\n\n"
+            f"<blockquote>💵 <b>Сумма контракта:</b> <code>{price:,.2f} USDT</code>\n"
+            f"⏱ <b>Срок действия:</b> <code>♾ Бессрочно (пожизненный доход)</code>\n"
+            f"📈 <b>Дневная ставка:</b> <code>{daily_percent:.2f}%</code>\n"
+            f"🎁 <b>Реферальный бонус:</b> <code>{referral_percent:.0f}%</code></blockquote>\n\n"
+            f"📊 <b>Прогноз начислений капитала:</b>\n"
+            f"├─ 💰 За 1 день: <b>+{daily_profit:,.2f} USDT</b>\n"
+            f"├─ 🗓 За неделю (субботний Cashout): <b>+{weekly_profit:,.2f} USDT</b>\n"
+            f"├─ 📅 За 30 дней: <b>+{monthly_profit:,.2f} USDT</b>\n"
+            f"└─ 🏆 <b>За 1 год (365 дн.):</b> <b>+{annual_profit:,.2f} USDT</b>\n\n"
+            f"📈 <b>Годовая доходность (APY):</b>\n"
+            f"<code>{progress}</code> (+{apy_percent:.1f}% в год)\n\n"
+            "<i>Все контракты бессрочны. Начисления производятся каждый день, выплаты — по субботам.</i>"
+        ),
+        "en": (
+            f"🧮 <b>PROFIT CALCULATOR — {html_escape(pkg.get('emoji', '📦'))} {html_escape(pkg['name'])}</b> ⚜️\n\n"
+            f"<blockquote>💵 <b>Investment Amount:</b> <code>{price:,.2f} USDT</code>\n"
+            f"⏱ <b>Contract Term:</b> <code>♾ Lifetime (perpetual yield)</code>\n"
+            f"📈 <b>Daily Yield Rate:</b> <code>{daily_percent:.2f}%</code>\n"
+            f"🎁 <b>Referral Bonus:</b> <code>{referral_percent:.0f}%</code></blockquote>\n\n"
+            f"📊 <b>Projected Returns:</b>\n"
+            f"├─ 💰 Daily Profit: <b>+{daily_profit:,.2f} USDT</b>\n"
+            f"├─ 🗓 Weekly Payout (Saturday): <b>+{weekly_profit:,.2f} USDT</b>\n"
+            f"├─ 📅 30-Day Total: <b>+{monthly_profit:,.2f} USDT</b>\n"
+            f"└─ 🏆 <b>Annual Revenue (365 days):</b> <b>+{annual_profit:,.2f} USDT</b>\n\n"
+            f"📈 <b>Annual Percentage Yield (APY):</b>\n"
+            f"<code>{progress}</code> (+{apy_percent:.1f}% APY)\n\n"
+            "<i>All contracts are perpetual. Accruals occur daily; payouts are sent every Saturday.</i>"
+        ),
+        "es": (
+            f"🧮 <b>CALCULADORA DE GANANCIAS — {html_escape(pkg.get('emoji', '📦'))} {html_escape(pkg['name'])}</b> ⚜️\n\n"
+            f"<blockquote>💵 <b>Monto de Inversión:</b> <code>{price:,.2f} USDT</code>\n"
+            f"⏱ <b>Duración:</b> <code>♾ Ilimitado (de por vida)</code>\n"
+            f"📈 <b>Rendimiento Diario:</b> <code>{daily_percent:.2f}%</code>\n"
+            f"🎁 <b>Bono de Afiliado:</b> <code>{referral_percent:.0f}%</code></blockquote>\n\n"
+            f"📊 <b>Proyección de Rendimientos:</b>\n"
+            f"├─ 💰 Por 1 día: <b>+{daily_profit:,.2f} USDT</b>\n"
+            f"├─ 🗓 Por semana (cobro de sábado): <b>+{weekly_profit:,.2f} USDT</b>\n"
+            f"├─ 📅 Por 30 días: <b>+{monthly_profit:,.2f} USDT</b>\n"
+            f"└─ 🏆 <b>Ingreso Anual (365 días):</b> <b>+{annual_profit:,.2f} USDT</b>\n\n"
+            f"📈 <b>Rendimiento Anual (APY):</b>\n"
+            f"<code>{progress}</code> (+{apy_percent:.1f}% al año)\n\n"
+            "<i>Contratos perpetuos. Rendimiento diario y pagos todos los sábados.</i>"
+        ),
+    }
+    text = calc_headers.get(lang, calc_headers["ru"])
+    await callback.message.edit_text(text, reply_markup=calculator_back_kb(package_id, lang), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("buy:"))
+async def buy_package(callback: CallbackQuery, state: FSMContext):
+    package_id = int(callback.data.split(":")[1])
+    pkg = await db.get_package(package_id)
+    user = await db.get_user(callback.from_user.id)
+
+    if not pkg or not user:
+        await callback.answer("Error", show_alert=True)
+        return
+
+    lang = user.get("language", "ru")
+    user_wallet = user.get("wallet_address") or ""
+    if not is_evm_wallet(user_wallet):
+        await callback.message.edit_text(
+            get_text(lang, "wallet_required"),
+            reply_markup=wallet_required_kb(package_id, lang),
+            parse_mode="HTML"
+        )
+        await callback.answer("Сначала кошелек выплат", show_alert=True)
+        return
+
+    # Load active payment wallets from DB
+    wallets = await db.get_payment_wallets(active_only=True)
+    if not wallets:
+        await callback.answer("Кошелек оплаты пока не настроен", show_alert=True)
+        await callback.message.answer(
+            "⚠️ <b>Оплата временно недоступна</b>\n\n"
+            "Администратор еще не настроил кошельки для приема оплаты. Попробуйте чуть позже.",
+            parse_mode="HTML"
+        )
+        return
+
+    # Create purchase record
+    purchase_id = await db.create_purchase(user["id"], package_id, pkg["price"])
+    price = pkg["price"]
+
+    # Build wallet list for message
+    wallets_text = ""
+    for w in wallets:
+        label = w.get("label") or w.get("network", "")
+        net = w.get("network", "")
+        wallets_text += f"\n🔸 <b>{html_escape(label)}</b> ({html_escape(net)}):\n<code>{html_escape(w['address'])}</code>\n"
+
+    display_order_id = format_display_id(purchase_id, 28430)
+    text = (
+        f"🏰 <b>ИМПЕРАТОРСКИЙ СЧЕТ НА ОПЛАТУ #{display_order_id}</b> ⚜️\n\n"
+        f"<blockquote>📌 <b>Тариф:</b> {html_escape(pkg.get('emoji', '📦'))} {html_escape(pkg['name'])}\n"
+        f"💵 <b>Сумма к оплате:</b> <code>{price:,.2f} USDT</code>\n"
+        f"💳 <b>Ваш кошелек дивидендов:</b> <code>{html_escape(user_wallet)}</code></blockquote>\n\n"
+        "⚡ <b>Выберите сеть для перевода точной суммы:</b>\n"
+        f"{wallets_text}\n"
+        "💡 <i>Рекомендуем использовать 🟡 <b>BEP-20 (BNB Smart Chain)</b> — минимальная комиссия сети (~$0.15).</i>\n\n"
+        "✅ После отправки перевода нажмите кнопку «📸 Отправить подтверждение оплаты» ниже."
+    )
+    await callback.message.edit_text(text, reply_markup=payment_confirm_kb(purchase_id, wallets), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("copy_wallet:"))
+async def show_wallet_address(callback: CallbackQuery):
+    """Send the wallet address as a separate copyable message."""
+    parts = callback.data.split(":")
+    wallet_id = int(parts[1])
+    wallet = await db.get_payment_wallet(wallet_id)
+    if not wallet:
+        await callback.answer("Кошелёк не найден", show_alert=True)
+        return
+    label = wallet.get("label") or wallet.get("network", "")
+    await callback.message.answer(
+        f"📋 <b>{html_escape(label)}</b> ({html_escape(wallet['network'])}):\n"
+        f"<code>{html_escape(wallet['address'])}</code>",
+        parse_mode="HTML"
+    )
+    await callback.answer("Адрес отправлен отдельным сообщением")
+
+
+    try:
+        qr_bytes = make_qr_png(wallet["address"])
+        await callback.message.answer_photo(
+            BufferedInputFile(qr_bytes, filename=f"payment_wallet_{wallet_id}.png"),
+            caption=f"🏮 QR для {html_escape(label)}",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+
+
+@router.callback_query(F.data.startswith("payment_address:"))
+async def show_payment_address(callback: CallbackQuery):
+    await callback.message.answer(
+        "📋 <b>USDT ERC20 address</b>\n\n"
+        f"<code>{html_escape(ERC20_USDT_WALLET)}</code>",
+        parse_mode="HTML",
+    )
+    await callback.answer("Адрес отправлен отдельным сообщением")
+
+
+@router.callback_query(F.data.startswith("send_proof:"))
+async def request_payment_proof(callback: CallbackQuery, state: FSMContext):
+    user = await db.get_user(callback.from_user.id)
+    lang = user.get("language", "ru") if user else "ru"
+    purchase_id = int(callback.data.split(":")[1])
+
+    await state.set_state(PaymentStates.waiting_proof)
+    await state.update_data(purchase_id=purchase_id, lang=lang)
+
+    await callback.message.answer(
+        get_text(lang, "send_proof"),
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.message(PaymentStates.waiting_proof, F.photo)
+async def receive_payment_proof_photo(message: Message, state: FSMContext):
+    data = await state.get_data()
+    purchase_id = data.get("purchase_id")
+    lang = data.get("lang", "ru")
+
+    if not purchase_id:
+        await message.answer("Error")
+        await state.clear()
+        return
+
+    file_id = message.photo[-1].file_id
+    await db.update_purchase_proof(purchase_id, file_id)
+    purchase = await db.get_purchase(purchase_id)
+    display_id = format_display_id(purchase_id, 28430)
+
+    await message.answer(
+        get_text(lang, "proof_received", id=display_id),
+        parse_mode="HTML"
+    )
+
+    # Notify admins
+    for admin_id in ADMIN_IDS:
+        try:
+            admin_text = get_text(
+                "ru", "admin_notify",
+                user_name=html_escape(purchase['user_name']),
+                username=html_escape(purchase['username'] or '—'),
+                package_name=f"{purchase['package_emoji']} {purchase['package_name']}",
+                amount=purchase['amount'],
+                id=display_id
+            )
+            await message.bot.send_photo(
+                admin_id,
+                photo=file_id,
+                caption=admin_text,
+                reply_markup=admin_purchase_kb(purchase_id),
+                parse_mode="HTML"
+            )
+        except Exception:
+            pass
+
+    await state.clear()
+
+
+@router.message(PaymentStates.waiting_proof, F.document)
+async def receive_payment_proof_doc(message: Message, state: FSMContext):
+    data = await state.get_data()
+    purchase_id = data.get("purchase_id")
+    lang = data.get("lang", "ru")
+
+    if not purchase_id:
+        await message.answer("Error")
+        await state.clear()
+        return
+
+    file_id = message.document.file_id
+    await db.update_purchase_proof(purchase_id, file_id)
+    purchase = await db.get_purchase(purchase_id)
+    display_id = format_display_id(purchase_id, 28430)
+
+    await message.answer(
+        get_text(lang, "proof_received", id=display_id),
+        parse_mode="HTML"
+    )
+
+    for admin_id in ADMIN_IDS:
+        try:
+            admin_text = get_text(
+                "ru", "admin_notify",
+                user_name=html_escape(purchase['user_name']),
+                username=html_escape(purchase['username'] or '—'),
+                package_name=f"{purchase['package_emoji']} {purchase['package_name']}",
+                amount=purchase['amount'],
+                id=display_id
+            )
+            await message.bot.send_document(
+                admin_id,
+                document=file_id,
+                caption=admin_text,
+                reply_markup=admin_purchase_kb(purchase_id),
+                parse_mode="HTML"
+            )
+        except Exception:
+            pass
+
+    await state.clear()
+
+
+@router.message(PaymentStates.waiting_proof, F.text)
+async def receive_payment_proof_text(message: Message, state: FSMContext):
+    data = await state.get_data()
+    purchase_id = data.get("purchase_id")
+    lang = data.get("lang", "ru")
+
+    if not purchase_id:
+        await message.answer("Error")
+        await state.clear()
+        return
+
+    purchase = await db.get_purchase(purchase_id)
+    if not purchase:
+        await message.answer("Error")
+        await state.clear()
+        return
+
+    txid = message.text.strip()
+    required_amount = float(purchase["amount"])
+
+    # Check if user accidentally typed an amount instead of TxID
+    try:
+        entered_amount = float(txid.replace(",", ".").replace(" ", ""))
+        if entered_amount < required_amount * 0.99:  # allow 1% tolerance for fees
+            await message.answer(
+                f"⚠️ <b>Недостаточная сумма!</b>\n\n"
+                f"Требуется: <code>{required_amount:,.2f} USDT</code>\n"
+                f"Указано: <code>{entered_amount:,.2f} USDT</code>\n\n"
+                f"Пожалуйста, переведите <b>ровно {required_amount:,.2f} USDT</b> и отправьте TxID или скриншот.",
+                parse_mode="HTML"
+            )
+            return  # don't clear state, wait for correct submission
+    except ValueError:
+        pass  # It's a real TxID string, not a number
+
+    await db.update_purchase_proof(purchase_id, f"txid:{txid}")
+    display_id = format_display_id(purchase_id, 28430)
+
+    await message.answer(
+        get_text(lang, "proof_received", id=display_id),
+        parse_mode="HTML"
+    )
+
+    for admin_id in ADMIN_IDS:
+        try:
+            bep20_url = get_explorer_tx_url(txid, "BEP-20")
+            erc20_url = get_explorer_tx_url(txid, "ERC-20")
+            admin_text = get_text(
+                "ru", "admin_notify",
+                user_name=html_escape(purchase['user_name']),
+                username=html_escape(purchase['username'] or '—'),
+                package_name=f"{purchase['package_emoji']} {purchase['package_name']}",
+                amount=purchase['amount'],
+                id=display_id
+            )
+            msg = (
+                f"{admin_text}\n\n"
+                f"🔗 TxID: <code>{html_escape(txid)}</code>\n"
+                f"🔎 <b>Проверка в блокчейне:</b>\n"
+                f"• <a href='{bep20_url}'>BscScan (BEP-20)</a>\n"
+                f"• <a href='{erc20_url}'>Etherscan (ERC-20)</a>"
+            )
+            await message.bot.send_message(
+                admin_id,
+                msg,
+                reply_markup=admin_purchase_kb(purchase_id),
+                parse_mode="HTML"
+            )
+        except Exception:
+            pass
+
+    await state.clear()
+
+
+@router.message(PaymentStates.waiting_proof)
+async def invalid_proof(message: Message, state: FSMContext):
+    data = await state.get_data()
+    lang = data.get("lang", "ru")
+    await message.answer(
+        get_text(lang, "invalid_proof"),
+        parse_mode="HTML"
+    )
+
+
+@router.callback_query(F.data.startswith("cancel_purchase:"))
+async def cancel_purchase(callback: CallbackQuery, state: FSMContext):
+    purchase_id = int(callback.data.split(":")[1])
+    await db.reject_purchase(purchase_id, "Отменено пользователем")
+    await state.clear()
+
+    user = await db.get_user(callback.from_user.id)
+    lang = user.get("language", "ru") if user else "ru"
+    
+    await callback.message.edit_text(
+        get_text(lang, "purchase_cancelled", id=purchase_id),
+        parse_mode="HTML"
+    )
+    await callback.answer("Заказ отменён")
