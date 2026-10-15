@@ -5,6 +5,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import any_state
 from aiogram.filters import StateFilter
 from bot.keyboards import referral_kb
+from bot.locales import get_text
 from bot.utils import format_dt, html_escape, format_display_id
 
 router = Router()
