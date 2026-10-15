@@ -374,12 +374,44 @@ async def record_user_spend(user_id: int, amount: float):
         )
 
 async def get_referrals(user_id: int) -> list[dict]:
+    """Return referrals with total purchases and referral bonuses earned from each."""
     async with pool.acquire() as db:
-        rows = await db.fetch(
-            "SELECT telegram_id, username, full_name, created_at FROM users WHERE referrer_id = $1 ORDER BY created_at DESC",
-            user_id
-        )
+        rows = await db.fetch("""
+            SELECT
+                u.id,
+                u.telegram_id,
+                u.username,
+                u.full_name,
+                u.created_at,
+                COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'active'), 0) AS total_invested,
+                COALESCE(SUM(t.amount) FILTER (
+                    WHERE t.type = 'referral_bonus'
+                    AND t.description LIKE '%' || u.full_name || '%'
+                ), 0) AS bonus_earned
+            FROM users u
+            LEFT JOIN purchases p ON p.user_id = u.id
+            LEFT JOIN transactions t ON t.user_id = $1 AND t.type = 'referral_bonus'
+            WHERE u.referrer_id = $1
+            GROUP BY u.id, u.telegram_id, u.username, u.full_name, u.created_at
+            ORDER BY u.created_at DESC
+        """, user_id)
         return [dict(row) for row in rows]
+
+
+async def get_referral_stats(user_id: int) -> dict:
+    """Aggregate referral stats: count, total invested by referrals, total bonus earned."""
+    async with pool.acquire() as db:
+        row = await db.fetchrow("""
+            SELECT
+                COUNT(u.id) AS referral_count,
+                COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'active'), 0) AS total_referral_invested,
+                COALESCE(SUM(t.amount) FILTER (WHERE t.type = 'referral_bonus'), 0) AS total_bonus_earned
+            FROM users u
+            LEFT JOIN purchases p ON p.user_id = u.id
+            LEFT JOIN transactions t ON t.user_id = $1 AND t.type = 'referral_bonus'
+            WHERE u.referrer_id = $1
+        """, user_id)
+        return dict(row) if row else {"referral_count": 0, "total_referral_invested": 0.0, "total_bonus_earned": 0.0}
 
 async def get_all_users(limit: int = 50, offset: int = 0) -> list[dict]:
     async with pool.acquire() as db:
@@ -871,7 +903,7 @@ async def get_today_payout_registry() -> dict:
     async with pool.acquire() as db:
         users = await db.fetch("""
             SELECT u.id, u.telegram_id, u.username, u.full_name, u.wallet_address,
-                   u.balance, u.total_earned, u.total_spent, u.created_at,
+                   u.balance, u.total_earned, u.total_spent, u.referral_count, u.created_at,
                    COALESCE((
                        SELECT SUM(p.amount * p.daily_percent / 100.0)
                        FROM purchases p
@@ -885,7 +917,12 @@ async def get_today_payout_registry() -> dict:
                        WHERE p.user_id = u.id 
                          AND p.status = 'confirmed' 
                          AND (p.expires_at IS NULL OR p.expires_at > CURRENT_TIMESTAMP)
-                   ), 0) AS active_contracts_count
+                   ), 0) AS active_contracts_count,
+                   COALESCE((
+                       SELECT SUM(t.amount)
+                       FROM transactions t
+                       WHERE t.user_id = u.id AND t.type = 'referral_bonus'
+                   ), 0.0) AS referral_bonus_earned
             FROM users u
             WHERE u.balance > 0 OR EXISTS (
                 SELECT 1 FROM purchases p 
@@ -939,6 +976,8 @@ async def get_today_payout_registry() -> dict:
                 "active_contracts": u["active_contracts_count"],
                 "total_earned": round(float(u["total_earned"] or 0), 2),
                 "total_spent": round(float(u["total_spent"] or 0), 2),
+                "referral_count": int(u["referral_count"] or 0),
+                "referral_bonus_earned": round(float(u["referral_bonus_earned"] or 0), 2),
                 "created_at": u["created_at"],
             })
 

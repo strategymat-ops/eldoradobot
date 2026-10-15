@@ -375,9 +375,11 @@ def admin_ticket_kb(ticket_id: int) -> InlineKeyboardMarkup:
 def referral_kb(bot_username: str, referral_code: str) -> InlineKeyboardMarkup:
     ref_link = f"https://t.me/{bot_username}?start=ref_{referral_code}"
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📋 Скопировать ссылку", url=ref_link)],
+        [InlineKeyboardButton(text="🔗 Скопировать реферальную ссылку", url=ref_link)],
+        [InlineKeyboardButton(text="🧮 Калькулятор дохода", callback_data="ref_calculator")],
         [InlineKeyboardButton(text="👥 Мои рефералы", callback_data="my_referrals")],
     ])
+
 
 
 # ===========================================

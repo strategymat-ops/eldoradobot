@@ -1418,6 +1418,8 @@ async def admin_today_payouts_csv_handler(callback: CallbackQuery):
         "Сумма к отправке (USDT)",
         "Дневной доход (USDT)",
         "Всего заработано (USDT)",
+        "Кол-во рефералов",
+        "Реферальный бонус (USDT)",
         "Статус кошелька",
         "Дата регистрации",
     ])
@@ -1437,6 +1439,8 @@ async def admin_today_payouts_csv_handler(callback: CallbackQuery):
             f"{it['balance']:.2f}",
             f"{it['daily_yield']:.2f}",
             f"{it['total_earned']:.2f}",
+            it.get("referral_count", 0),
+            f"{it.get('referral_bonus_earned', 0):.2f}",
             status_wallet,
             format_dt(it["created_at"]),
         ])
