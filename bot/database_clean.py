@@ -238,62 +238,87 @@ async def init_db():
 
 
 async def seed_packages():
-    """Upsert transparent service packages with a luxury Spanish theme (infinite contracts)."""
+    """Upsert luxury Spanish-themed packages: 5–500 USDT, 15% daily, infinite duration, daily auto-payout."""
     packages = [
         # (name, emoji, description, price, days, features, daily_percent, referral_percent, sort_order)
         (
-            "🐂 El Torero",  "🐂",
-            "Эль Тореро. Стартовый испанский бессрочный облачный пакет. / El Torero. Starter Spanish cloud package with lifetime yield. / El Torero. Paquete inicial de minería perpetuo.",
-            10000.0, 0,
-            "💰 Пакет: 10,000 USDT\n⏱ Срок: ♾ Бессрочно (пожизненный доход)\n📈 Reward-rate: 0.60%/день\n🏰 За день: 60 USDT\n🏰 За неделю: 420 USDT\n🏰 За месяц (30 дн.): 1,800 USDT\n🎁 Реферальный бонус: 12%\n📥 Cashout: по субботам",
-            0.60, 12.0,
+            "🌹 La Rosa Andaluza",  "🌹",
+            "Ла Роса Андалуса. Стартовый пакет облачного фарминга. / La Rosa Andaluza. Entry-level cloud farming contract. / La Rosa Andaluza. Contrato inicial de farming en la nube.",
+            5.0, 0,
+            "💰 Контракт: 5 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 0.75 USDT\n📥 Выплаты: автоматически каждый день\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            15.0, 10.0,
             1
         ),
         (
-            "💃 La Flamenca",  "💃",
-            "Ла Фламенка. Усиленный бессрочный пакет дохода. / La Flamenca. Enhanced lifetime yield package. / La Flamenca. Paquete mejorado perpetuo de rendimiento.",
-            50000.0, 0,
-            "💰 Пакет: 50,000 USDT\n⏱ Срок: ♾ Бессрочно (пожизненный доход)\n📈 Reward-rate: 0.75%/день\n🏰 За день: 375 USDT\n🏰 За неделю: 2,625 USDT\n🏰 За месяц (30 дн.): 11,250 USDT\n🎁 Реферальный бонус: 15%\n📥 Cashout: по субботам",
-            0.75, 15.0,
+            "🗡️ El Conquistador",  "🗡️",
+            "Эль Конкистадор. Первый уровень инвестора. / El Conquistador. First investor tier. / El Conquistador. Primer nivel de inversor.",
+            10.0, 0,
+            "💰 Контракт: 10 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 1.50 USDT\n📥 Выплаты: автоматически каждый день\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            15.0, 10.0,
             2
         ),
         (
-            "🏆 El Dorado",  "🏆",
-            "Эль Дорадо. Премиальный золотой бессрочный пакет. / El Dorado. Premium golden lifetime package. / El Dorado. Paquete dorado premium perpetuo.",
-            100000.0, 0,
-            "💰 Пакет: 100,000 USDT\n⏱ Срок: ♾ Бессрочно (пожизненный доход)\n📈 Reward-rate: 0.90%/день\n🏰 За день: 900 USDT\n🏰 За неделю: 6,300 USDT\n🏰 За месяц (30 дн.): 27,000 USDT\n🎁 Реферальный бонус: 18%\n📥 Cashout: по субботам",
-            0.90, 18.0,
+            "💃 La Flamenca",  "💃",
+            "Ла Фламенка. Усиленный пакет пассивного дохода. / La Flamenca. Enhanced passive income package. / La Flamenca. Paquete mejorado de ingresos pasivos.",
+            25.0, 0,
+            "💰 Контракт: 25 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 3.75 USDT\n📥 Выплаты: автоматически каждый день\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            15.0, 10.0,
             3
         ),
         (
-            "👑 La Corona Real",  "👑",
-            "Корона Реал. Королевский VIP бессрочный пакет. / La Corona Real. Royal VIP lifetime package. / La Corona Real. Paquete VIP Real perpetuo.",
-            250000.0, 0,
-            "💰 Пакет: 250,000 USDT\n⏱ Срок: ♾ Бессрочно (пожизненный доход)\n📈 Reward-rate: 1.05%/день\n🏰 За день: 2,625 USDT\n🏰 За неделю: 18,375 USDT\n🏰 За месяц (30 дн.): 78,750 USDT\n🎁 Реферальный бонус: 21%\n📥 Cashout: по субботам",
-            1.05, 21.0,
+            "🐂 El Torero",  "🐂",
+            "Эль Тореро. Мощный контракт для уверенных инвесторов. / El Torero. Powerful contract for confident investors. / El Torero. Contrato potente para inversores decididos.",
+            50.0, 0,
+            "💰 Контракт: 50 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 7.50 USDT\n📥 Выплаты: автоматически каждый день\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            15.0, 10.0,
             4
         ),
         (
-            "☀️ Sol Invictus",  "☀️",
-            "Соль Инвиктус. Имперский Private бессрочный пакет. / Sol Invictus. Imperial Private lifetime package. / Sol Invictus. Paquete Privado Imperial perpetuo.",
-            1000000.0, 0,
-            "💰 Пакет: 1,000,000 USDT\n⏱ Срок: ♾ Бессрочно (пожизненный доход)\n📈 Reward-rate: 1.20%/день\n🏰 За день: 12,000 USDT\n🏰 За неделю: 84,000 USDT\n🏰 За месяц (30 дн.): 360,000 USDT\n🎁 Реферальный бонус: 24%\n📥 Cashout: по субботам",
-            1.20, 24.0,
+            "🏆 El Dorado",  "🏆",
+            "Эль Дорадо. Золотой премиальный контракт империи. / El Dorado. Golden premium empire contract. / El Dorado. Contrato dorado premium del imperio.",
+            100.0, 0,
+            "💰 Контракт: 100 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 15.00 USDT\n📥 Выплаты: автоматически каждый день\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            15.0, 10.0,
             5
+        ),
+        (
+            "👑 La Corona Real",  "👑",
+            "Ла Корона Реаль. Королевский VIP-контракт. / La Corona Real. Royal VIP contract. / La Corona Real. Contrato VIP Real.",
+            250.0, 0,
+            "💰 Контракт: 250 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 37.50 USDT\n📥 Выплаты: автоматически каждый день\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            15.0, 10.0,
+            6
+        ),
+        (
+            "☀️ Sol Invictus",  "☀️",
+            "Соль Инвиктус. Максимальный имперский контракт. / Sol Invictus. Maximum imperial contract. / Sol Invictus. Contrato imperial máximo.",
+            500.0, 0,
+            "💰 Контракт: 500 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 75.00 USDT\n📥 Выплаты: автоматически каждый день\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            15.0, 10.0,
+            7
         ),
     ]
     async with pool.acquire() as db:
+        # Deactivate old packages that are no longer in the new list
+        new_names = [p[0] for p in packages]
+        await db.execute("""
+            UPDATE packages SET is_active = 0 WHERE name != ALL($1::text[])
+        """, new_names)
         for name, emoji, desc, price, days, features, daily_percent, referral_percent, sort_order in packages:
             await db.execute("""
                 INSERT INTO packages (name, emoji, description, price, duration_days, features, daily_percent, referral_percent, sort_order, is_active)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1)
                 ON CONFLICT (name) DO UPDATE SET 
+                    price = EXCLUDED.price,
                     duration_days = 0,
                     description = EXCLUDED.description,
                     features = EXCLUDED.features,
                     daily_percent = EXCLUDED.daily_percent,
-                    referral_percent = EXCLUDED.referral_percent
+                    referral_percent = EXCLUDED.referral_percent,
+                    sort_order = EXCLUDED.sort_order,
+                    is_active = 1
             """, name, emoji, desc, price, days, features, daily_percent, referral_percent, sort_order)
+
 
 
 # ═══════════════════════════════════════════
