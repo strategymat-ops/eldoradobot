@@ -22,6 +22,7 @@ from bot.keyboards import (
     admin_wallet_edit_network_kb,
     payout_registry_actions_kb,
     admin_panel_kb,
+    admin_cleanup_kb,
     admin_packages_kb,
     admin_purchase_kb,
     admin_referral_kb,
@@ -1762,6 +1763,110 @@ async def admin_import_backup_file_handler(message: Message, state: FSMContext, 
         )
     except Exception as e:
         await status_msg.edit_text(f"❌ <b>Ошибка при восстановлении базы:</b>\n<code>{html_escape(str(e))}</code>", parse_mode="HTML")
+
+
+# ═══════════════════════════════════════════
+# DATABASE STORAGE AUDIT & CLEANUP
+# ═══════════════════════════════════════════
+
+@router.callback_query(F.data == "admin:cleanup")
+async def admin_cleanup_menu(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    stats = await db.get_cleanup_stats()
+    text = (
+        "🧹 <b>АУДИТ И БЕЗОПАСНАЯ ОЧИСТКА ХРАНИЛИЩА</b>\n\n"
+        "🔒 <b>Неприкосновенные данные (никогда не удаляются):</b>\n"
+        f"  👤 Пользователи / Аккаунты: <b>{stats['users_count']}</b>\n"
+        "  💳 Балансы и реферальные связи: <b>Защищены</b>\n"
+        f"  📜 Активные тарифы / Контракты: <b>{stats['active_contracts_count']}</b>\n"
+        f"  💎 Финансовые транзакции: <b>{stats['transactions_count']}</b>\n\n"
+        "📦 <b>Объекты, подлежащие безопасной очистке:</b>\n"
+        f"  💬 Закрытые тикеты техподдержки: <b>{stats['closed_tickets']}</b>\n"
+        f"  ✉️ Исторические сообщения чатов: <b>{stats['support_messages']}</b>\n"
+        f"  ❌ Отклонённые заявки на оплату: <b>{stats['rejected_purchases']}</b>\n"
+        f"  ⏳ Брошенные заявки (>24ч): <b>{stats['abandoned_purchases']}</b>\n"
+        f"  📷 Чеки старых подтверждённых оплат: <b>{stats['old_payment_proofs']}</b>\n"
+        f"  🧾 Архивные реестры выплат (>14 дн.): <b>{stats['old_payout_runs']}</b>\n\n"
+        "ℹ️ <i>Фотографии и чеки физически хранятся на серверах Telegram CDN, а в базе содержатся лишь короткие текстовые ID (file_id). Очистка удаляет отработанные записи и переписки, освобождая индексы и ускоряя PostgreSQL без какого-либо риска для балансов и аккаунтов.</i>"
+    )
+    await callback.message.edit_text(text, reply_markup=admin_cleanup_kb(), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(F.data == "admin:cleanup_do_all")
+async def admin_cleanup_do_all(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    res = await db.run_full_safe_cleanup()
+    stats = await db.get_cleanup_stats()
+    total_cleaned = (
+        res["tickets_deleted"]
+        + res["messages_deleted"]
+        + res["purchases_deleted"]
+        + res["proofs_cleared"]
+        + res["payout_runs_deleted"]
+    )
+    alert_text = (
+        f"✅ Безопасная очистка выполнена!\n"
+        f"Удалено объектов: {total_cleaned}\n"
+        f"Таблицы оптимизированы (VACUUM)"
+    )
+    await callback.answer(alert_text, show_alert=True)
+    text = (
+        "🧹 <b>АУДИТ И БЕЗОПАСНАЯ ОЧИСТКА ХРАНИЛИЩА</b>\n\n"
+        "✅ <b>Результат последней безопасной очистки:</b>\n"
+        f"  • Удалено закрытых тикетов: <b>{res['tickets_deleted']}</b>\n"
+        f"  • Удалено сообщений чатов: <b>{res['messages_deleted']}</b>\n"
+        f"  • Удалено отклонённых/брошенных заявок: <b>{res['purchases_deleted']}</b>\n"
+        f"  • Очищено чеков старых оплат: <b>{res['proofs_cleared']}</b>\n"
+        f"  • Удалено архивных реестров: <b>{res['payout_runs_deleted']}</b>\n"
+        f"  • Оптимизация диска: <b>VACUUM выполнен</b>\n\n"
+        "🔒 <b>Текущее состояние базы:</b>\n"
+        f"  👤 Аккаунтов и балансов: <b>{stats['users_count']}</b> (в полной сохранности)\n"
+        f"  📜 Активных тарифов: <b>{stats['active_contracts_count']}</b>\n"
+        f"  💎 Транзакций: <b>{stats['transactions_count']}</b>\n\n"
+        f"  💬 Оставшихся закрытых тикетов: <b>{stats['closed_tickets']}</b>\n"
+        f"  ✉️ Оставшихся сообщений: <b>{stats['support_messages']}</b>\n"
+        f"  ❌ Оставшихся отклонённых заявок: <b>{stats['rejected_purchases']}</b>"
+    )
+    await callback.message.edit_text(text, reply_markup=admin_cleanup_kb(), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "admin:cleanup_do_support")
+async def admin_cleanup_do_support(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    t_del, m_del = await db.cleanup_support_history(days=0)
+    await callback.answer(f"Удалено {t_del} закрытых тикетов и {m_del} сообщений", show_alert=True)
+    await admin_cleanup_menu(callback)
+
+
+@router.callback_query(F.data == "admin:cleanup_do_purchases")
+async def admin_cleanup_do_purchases(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    p_del = await db.cleanup_rejected_and_abandoned_purchases(abandoned_days=1)
+    await callback.answer(f"Удалено {p_del} отклонённых и брошенных заявок", show_alert=True)
+    await admin_cleanup_menu(callback)
+
+
+@router.callback_query(F.data == "admin:cleanup_do_proofs")
+async def admin_cleanup_do_proofs(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    pr_del = await db.cleanup_confirmed_proofs(days=1)
+    await callback.answer(f"Очищено {pr_del} старых чеков оплат", show_alert=True)
+    await admin_cleanup_menu(callback)
+
+
+@router.callback_query(F.data == "admin:cleanup_do_payouts")
+async def admin_cleanup_do_payouts(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    pay_del = await db.cleanup_old_payout_runs(days=14)
+    await callback.answer(f"Удалено {pay_del} архивных реестров выплат", show_alert=True)
+    await admin_cleanup_menu(callback)
 
 
 # ═══════════════════════════════════════════

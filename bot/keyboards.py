@@ -136,15 +136,20 @@ def calculator_back_kb(package_id: int, lang: str = "ru") -> InlineKeyboardMarku
 
 def payment_confirm_kb(purchase_id: int, wallets: list[dict] | None = None) -> InlineKeyboardMarkup:
     buttons = []
-    # One button per active wallet to copy the address
+    # Two buttons per active wallet: copy address and QR code
     for w in (wallets or []):
         net = w.get("network", "")
-        addr = w.get("address", "")
         label = w.get("label") or net
-        buttons.append([InlineKeyboardButton(
-            text=f"📋 {label} — скопировать адрес",
-            callback_data=f"copy_wallet:{w['id']}:{purchase_id}"
-        )])
+        buttons.append([
+            InlineKeyboardButton(
+                text=f"📋 Скопировать {label}",
+                callback_data=f"copy_wallet:{w['id']}:{purchase_id}"
+            ),
+            InlineKeyboardButton(
+                text=f"📷 QR-код {net}",
+                callback_data=f"show_qr:{w['id']}:{purchase_id}"
+            ),
+        ])
     buttons.append([InlineKeyboardButton(text="📸 Отправить подтверждение оплаты", callback_data=f"send_proof:{purchase_id}")])
     buttons.append([InlineKeyboardButton(text="❌ Отменить", callback_data=f"cancel_purchase:{purchase_id}")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
@@ -182,7 +187,24 @@ def admin_panel_kb() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="📊 Реестр выплат на сегодня (CSV)", callback_data="admin:today_payouts_csv")],
         [InlineKeyboardButton(text="💾 Скачать бэкап базы (JSON)", callback_data="admin:export_backup")],
         [InlineKeyboardButton(text="📤 Восстановить базу из файла", callback_data="admin:import_backup")],
+        [InlineKeyboardButton(text="🧹 Очистка базы данных", callback_data="admin:cleanup")],
         [InlineKeyboardButton(text="🧨 Сброс базы перед запуском", callback_data="admin:reset_confirm")],
+    ])
+
+
+def admin_cleanup_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🧹 Выполнить безопасную очистку ВСЕГО лишнего", callback_data="admin:cleanup_do_all")],
+        [
+            InlineKeyboardButton(text="💬 Удалить тикеты поддержки", callback_data="admin:cleanup_do_support"),
+            InlineKeyboardButton(text="🗑 Удалить брошенные заказы", callback_data="admin:cleanup_do_purchases"),
+        ],
+        [
+            InlineKeyboardButton(text="📷 Очистить старые чеки (proofs)", callback_data="admin:cleanup_do_proofs"),
+            InlineKeyboardButton(text="🧾 Очистить старые реестры", callback_data="admin:cleanup_do_payouts"),
+        ],
+        [InlineKeyboardButton(text="🔄 Обновить статистику", callback_data="admin:cleanup")],
+        [InlineKeyboardButton(text="🔙 В админ-панель", callback_data="admin:panel")],
     ])
 
 

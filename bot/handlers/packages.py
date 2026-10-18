@@ -17,6 +17,7 @@ from bot.keyboards import (
     wallet_required_kb,
 )
 from bot.locales import get_text
+from bot.services.qrcode_tools import make_qr_png
 from bot.utils import html_escape, is_erc20_wallet, is_evm_wallet, get_explorer_tx_url, format_progress_bar, format_display_id
 
 router = Router()
@@ -253,31 +254,80 @@ async def buy_package(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data.startswith("copy_wallet:"))
 async def show_wallet_address(callback: CallbackQuery):
-    """Send the wallet address as a separate copyable message."""
+    """Send the wallet address as a separate copyable message and QR code."""
     parts = callback.data.split(":")
     wallet_id = int(parts[1])
+    purchase_id = int(parts[2]) if len(parts) > 2 else 0
     wallet = await db.get_payment_wallet(wallet_id)
     if not wallet:
         await callback.answer("Кошелёк не найден", show_alert=True)
         return
+
+    purchase = await db.get_purchase(purchase_id) if purchase_id else None
+    amount_str = f"💵 <b>Сумма к оплате:</b> <code>{purchase['amount']:,.2f} USDT</code>\n" if purchase else ""
+
     label = wallet.get("label") or wallet.get("network", "")
+    net = wallet.get("network", "")
     await callback.message.answer(
-        f"📋 <b>{html_escape(label)}</b> ({html_escape(wallet['network'])}):\n"
-        f"<code>{html_escape(wallet['address'])}</code>",
+        f"📋 <b>Адрес для перевода {html_escape(label)}</b> ({html_escape(net)}):\n\n"
+        f"<code>{html_escape(wallet['address'])}</code>\n\n"
+        f"{amount_str}"
+        "<i>Нажмите на адрес выше, чтобы моментально скопировать его в буфер обмена.</i>",
         parse_mode="HTML"
     )
-    await callback.answer("Адрес отправлен отдельным сообщением")
-
 
     try:
         qr_bytes = make_qr_png(wallet["address"])
+        caption = (
+            f"🏮 <b>QR-код для оплаты: {html_escape(label)} ({html_escape(net)})</b>\n\n"
+            f"{amount_str}"
+            f"<code>{html_escape(wallet['address'])}</code>\n\n"
+            "💡 <i>Отсканируйте камерой вашего криптокошелька.</i>"
+        )
         await callback.message.answer_photo(
             BufferedInputFile(qr_bytes, filename=f"payment_wallet_{wallet_id}.png"),
-            caption=f"🏮 QR для {html_escape(label)}",
+            caption=caption,
             parse_mode="HTML",
         )
     except Exception:
         pass
+    await callback.answer("Адрес и QR-код отправлены")
+
+
+@router.callback_query(F.data.startswith("show_qr:"))
+async def show_wallet_qr(callback: CallbackQuery):
+    """Send direct QR code photo with payment details."""
+    parts = callback.data.split(":")
+    wallet_id = int(parts[1])
+    purchase_id = int(parts[2]) if len(parts) > 2 else 0
+    wallet = await db.get_payment_wallet(wallet_id)
+    if not wallet:
+        await callback.answer("Кошелёк не найден", show_alert=True)
+        return
+
+    purchase = await db.get_purchase(purchase_id) if purchase_id else None
+    amount_str = f"💵 <b>Сумма к оплате:</b> <code>{purchase['amount']:,.2f} USDT</code>\n" if purchase else ""
+
+    label = wallet.get("label") or wallet.get("network", "")
+    net = wallet.get("network", "")
+
+    try:
+        qr_bytes = make_qr_png(wallet["address"])
+        caption = (
+            f"🏮 <b>QR-КОД ДЛЯ ОПЛАТЫ — {html_escape(label)}</b> ⚜️\n\n"
+            f"🌐 <b>Сеть перевода:</b> <code>{html_escape(net)}</code>\n"
+            f"{amount_str}"
+            f"📋 <b>Адрес:</b>\n<code>{html_escape(wallet['address'])}</code>\n\n"
+            "💡 <i>Отсканируйте камерой Binance, Bybit, OKX, Trust Wallet или MetaMask для моментального перевода точной суммы.</i>"
+        )
+        await callback.message.answer_photo(
+            BufferedInputFile(qr_bytes, filename=f"qr_{wallet_id}.png"),
+            caption=caption,
+            parse_mode="HTML",
+        )
+        await callback.answer("QR-код сформирован")
+    except Exception as e:
+        await callback.answer(f"Ошибка создания QR: {e}", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("payment_address:"))

@@ -1151,3 +1151,149 @@ async def close_support_ticket(ticket_id: int):
 async def get_open_tickets_count() -> int:
     async with pool.acquire() as db:
         return await db.fetchval("SELECT COUNT(*) FROM support_tickets WHERE status = 'open'")
+
+
+# ═══════════════════════════════════════════
+# DATABASE STORAGE AUDIT & CLEANUP
+# ═══════════════════════════════════════════
+
+async def get_cleanup_stats() -> dict:
+    """Retrieve statistics about tables that can be cleaned vs critical preserved data."""
+    async with pool.acquire() as db:
+        users_count = await db.fetchval("SELECT COUNT(*) FROM users")
+        confirmed_contracts = await db.fetchval("SELECT COUNT(*) FROM purchases WHERE status = 'confirmed'")
+        transactions_count = await db.fetchval("SELECT COUNT(*) FROM transactions")
+
+        # Clutter items:
+        closed_tickets = await db.fetchval("SELECT COUNT(*) FROM support_tickets WHERE status = 'closed'")
+        support_msgs_count = await db.fetchval("SELECT COUNT(*) FROM support_messages")
+        rejected_purchases = await db.fetchval("SELECT COUNT(*) FROM purchases WHERE status = 'rejected'")
+        abandoned_purchases = await db.fetchval(
+            "SELECT COUNT(*) FROM purchases WHERE status = 'pending' AND created_at < CURRENT_TIMESTAMP - INTERVAL '3 days'"
+        )
+        old_proofs = await db.fetchval(
+            "SELECT COUNT(*) FROM purchases WHERE status = 'confirmed' AND payment_proof IS NOT NULL AND confirmed_at < CURRENT_TIMESTAMP - INTERVAL '7 days'"
+        )
+        old_paid_payout_runs = await db.fetchval(
+            "SELECT COUNT(*) FROM payout_runs WHERE status = 'paid' AND created_at < CURRENT_TIMESTAMP - INTERVAL '30 days'"
+        )
+
+        return {
+            "users_count": users_count or 0,
+            "confirmed_contracts": confirmed_contracts or 0,
+            "transactions_count": transactions_count or 0,
+            "closed_tickets": closed_tickets or 0,
+            "support_msgs_count": support_msgs_count or 0,
+            "rejected_purchases": rejected_purchases or 0,
+            "abandoned_purchases": abandoned_purchases or 0,
+            "old_proofs": old_proofs or 0,
+            "old_paid_payout_runs": old_paid_payout_runs or 0,
+        }
+
+async def cleanup_support_history(days: int = 14) -> dict:
+    """Clean closed support tickets and their messages older than `days` days."""
+    async with pool.acquire() as db:
+        deleted_msgs = await db.fetchval("""
+            WITH deleted AS (
+                DELETE FROM support_messages
+                WHERE ticket_id IN (
+                    SELECT id FROM support_tickets
+                    WHERE status = 'closed' AND updated_at < CURRENT_TIMESTAMP - ($1 * INTERVAL '1 day')
+                )
+                RETURNING id
+            )
+            SELECT COUNT(*) FROM deleted
+        """, days)
+
+        deleted_tickets = await db.fetchval("""
+            WITH deleted AS (
+                DELETE FROM support_tickets
+                WHERE status = 'closed' AND updated_at < CURRENT_TIMESTAMP - ($1 * INTERVAL '1 day')
+                RETURNING id
+            )
+            SELECT COUNT(*) FROM deleted
+        """, days)
+
+        return {
+            "deleted_messages": deleted_msgs or 0,
+            "deleted_tickets": deleted_tickets or 0
+        }
+
+async def cleanup_rejected_and_abandoned_purchases(abandoned_days: int = 3) -> dict:
+    """Remove rejected purchases and abandoned pending orders older than `abandoned_days` days.
+    Guarantees confirmed contracts are NEVER touched."""
+    async with pool.acquire() as db:
+        deleted_rejected = await db.fetchval("""
+            WITH deleted AS (
+                DELETE FROM purchases
+                WHERE status = 'rejected'
+                RETURNING id
+            )
+            SELECT COUNT(*) FROM deleted
+        """)
+
+        deleted_abandoned = await db.fetchval("""
+            WITH deleted AS (
+                DELETE FROM purchases
+                WHERE status = 'pending' AND created_at < CURRENT_TIMESTAMP - ($1 * INTERVAL '1 day')
+                RETURNING id
+            )
+            SELECT COUNT(*) FROM deleted
+        """, abandoned_days)
+
+        return {
+            "deleted_rejected": deleted_rejected or 0,
+            "deleted_abandoned": deleted_abandoned or 0
+        }
+
+async def cleanup_confirmed_proofs(days: int = 7) -> int:
+    """Clear payment_proof strings from purchases that have been confirmed for > `days` days.
+    Retains the purchase record, date, yield, user, amount, etc. perfectly intact."""
+    async with pool.acquire() as db:
+        updated = await db.fetchval("""
+            WITH updated_rows AS (
+                UPDATE purchases
+                SET payment_proof = NULL
+                WHERE status = 'confirmed' AND payment_proof IS NOT NULL
+                  AND confirmed_at < CURRENT_TIMESTAMP - ($1 * INTERVAL '1 day')
+                RETURNING id
+            )
+            SELECT COUNT(*) FROM updated_rows
+        """, days)
+        return updated or 0
+
+async def cleanup_old_payout_runs(days: int = 30) -> int:
+    """Clean old paid payout runs (payout_items are deleted by CASCADE)."""
+    async with pool.acquire() as db:
+        deleted = await db.fetchval("""
+            WITH deleted AS (
+                DELETE FROM payout_runs
+                WHERE status = 'paid' AND created_at < CURRENT_TIMESTAMP - ($1 * INTERVAL '1 day')
+                RETURNING id
+            )
+            SELECT COUNT(*) FROM deleted
+        """, days)
+        return deleted or 0
+
+async def run_full_safe_cleanup() -> dict:
+    """Run full safe cleanup of all clutter without touching users, balances, transactions, or active contracts."""
+    support_res = await cleanup_support_history(days=0)  # clean all closed tickets
+    purchases_res = await cleanup_rejected_and_abandoned_purchases(abandoned_days=2)
+    proofs_cleared = await cleanup_confirmed_proofs(days=7)
+    payouts_cleared = await cleanup_old_payout_runs(days=30)
+
+    # Reclaim disk space if permitted
+    try:
+        async with pool.acquire() as db:
+            await db.execute("VACUUM")
+    except Exception:
+        pass
+
+    return {
+        "deleted_messages": support_res["deleted_messages"],
+        "deleted_tickets": support_res["deleted_tickets"],
+        "deleted_rejected": purchases_res["deleted_rejected"],
+        "deleted_abandoned": purchases_res["deleted_abandoned"],
+        "cleared_proofs": proofs_cleared,
+        "deleted_payout_runs": payouts_cleared,
+    }
