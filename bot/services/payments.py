@@ -1,6 +1,7 @@
 from bot import database as db
 from bot.locales import get_text
-from bot.utils import html_escape
+from bot.utils import html_escape, is_evm_wallet
+from bot.keyboards import wallet_required_kb
 
 
 async def activate_purchase(bot, purchase_id: int) -> dict:
@@ -10,11 +11,41 @@ async def activate_purchase(bot, purchase_id: int) -> dict:
     if purchase["status"] != "pending":
         return {"ok": False, "reason": "Заказ уже обработан"}
 
-    await db.confirm_purchase(
+    user = await db.get_user(purchase["telegram_id"])
+    user_wallet = user.get("wallet_address") or "" if user else ""
+
+    # 🛡️ Protection: Tariff cannot be activated without a linked payout wallet
+    if not user or not is_evm_wallet(user_wallet):
+        user_lang = user.get("language", "ru") if user else "ru"
+        try:
+            await bot.send_message(
+                purchase["telegram_id"],
+                get_text(
+                    user_lang,
+                    "wallet_required_activation",
+                    package_name=purchase["package_name"]
+                ),
+                reply_markup=wallet_required_kb(purchase["package_id"], user_lang),
+                parse_mode="HTML"
+            )
+        except Exception:
+            pass
+        return {
+            "ok": False,
+            "reason": f"❌ У пользователя @{user.get('username') or purchase['telegram_id']} не привязан кошелек выплат! Активация заблокирована защитой."
+        }
+
+    confirmed = await db.confirm_purchase(
         purchase_id,
         0,  # Infinite perpetual contract
         purchase["package_daily_percent"],
     )
+    if not confirmed:
+        return {
+            "ok": False,
+            "reason": "❌ Ошибка: у пользователя не привязан кошелек выплат в базе!"
+        }
+
     await db.create_transaction(
         purchase["user_id"],
         -purchase["amount"],
@@ -22,8 +53,6 @@ async def activate_purchase(bot, purchase_id: int) -> dict:
         f"Покупка: {purchase['package_name']}",
     )
     await db.record_user_spend(purchase["user_id"], purchase["amount"])
-
-    user = await db.get_user(purchase["telegram_id"])
     referral_bonus = 0.0
     if user and user.get("referrer_id"):
         referral_settings = await db.get_referral_settings()

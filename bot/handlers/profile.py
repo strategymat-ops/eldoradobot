@@ -5,8 +5,9 @@ from aiogram.fsm.state import State, StatesGroup, any_state
 from aiogram.filters import StateFilter
 
 from bot import database as db
+from bot.config import ADMIN_IDS
 from bot.locales import get_text
-from bot.keyboards import profile_kb, wallet_saved_next_kb
+from bot.keyboards import profile_kb, wallet_saved_next_kb, admin_purchase_kb
 from bot.utils import format_dt, html_escape, is_erc20_wallet, is_evm_wallet, format_display_id
 
 router = Router()
@@ -140,6 +141,29 @@ async def receive_wallet(message: Message, state: FSMContext):
         reply_markup=wallet_saved_next_kb(return_package_id, lang),
         parse_mode="HTML",
     )
+
+    # If user has pending orders that were waiting for wallet, notify admins that it is now ready
+    if user:
+        pending_purchases = await db.get_user_pending_purchases(user["id"])
+        for p in pending_purchases:
+            p_display = format_display_id(p["id"], 28430)
+            for admin_id in ADMIN_IDS:
+                try:
+                    admin_notice = (
+                        f"🔔 <b>Инвестор привязал кошелек выплат!</b>\n\n"
+                        f"👤 {html_escape(user['full_name'])} (@{html_escape(user.get('username') or '—')})\n"
+                        f"📦 Заказ #{p_display} ({html_escape(p.get('package_emoji', '📦'))} {html_escape(p.get('package_name', ''))})\n"
+                        f"💳 Кошелек выплат: <code>{html_escape(wallet)}</code> ✅\n\n"
+                        "Теперь заказ можно подтвердить:"
+                    )
+                    await message.bot.send_message(
+                        admin_id,
+                        admin_notice,
+                        reply_markup=admin_purchase_kb(p["id"], has_wallet=True),
+                        parse_mode="HTML"
+                    )
+                except Exception:
+                    pass
 
 
 @router.message(F.text.in_([get_text("ru", "btn_balance"), get_text("en", "btn_balance"), get_text("es", "btn_balance")]), StateFilter(any_state))

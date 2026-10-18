@@ -29,6 +29,7 @@ from bot.keyboards import (
     admin_wallets_kb,
     payout_run_kb,
     reset_confirm_kb,
+    wallet_required_kb,
 )
 from bot.locales import get_text
 from bot.services.payments import activate_purchase
@@ -667,11 +668,18 @@ async def admin_pending(callback: CallbackQuery):
 
     for p in pending:
         display_order_id = format_display_id(p['id'], 28430)
+        user_wallet = p.get("wallet_address") or ""
+        has_wallet = is_evm_wallet(user_wallet)
+        if has_wallet:
+            wallet_info = f"💳 Кошелек выплат: <code>{html_escape(user_wallet)}</code> ✅"
+        else:
+            wallet_info = "💳 Кошелек выплат: 🚨 <b>НЕ ПРИВЯЗАН!</b> (Активация заблокирована)"
         text = (
             f"⏳ <b>Заказ #{display_order_id}</b>\n\n"
             f"👤 {html_escape(p['user_name'])} (@{html_escape(p['username'] or '—')})\n"
             f"📦 {p['package_emoji']} {p['package_name']}\n"
             f"💵 {p['amount']:.2f} USDT\n"
+            f"{wallet_info}\n"
             f"📅 {format_dt(p.get('created_at'), '%Y-%m-%d %H:%M')}\n"
         )
         proof = p.get("payment_proof")
@@ -686,23 +694,23 @@ async def admin_pending(callback: CallbackQuery):
                 f"• <a href='{erc20_url}'>Etherscan (ERC-20)</a>"
             )
             await callback.message.answer(
-                text, reply_markup=admin_purchase_kb(p["id"]), parse_mode="HTML"
+                text, reply_markup=admin_purchase_kb(p["id"], has_wallet=has_wallet), parse_mode="HTML"
             )
         elif proof:
             try:
                 await callback.message.answer_photo(
                     proof, caption=text,
-                    reply_markup=admin_purchase_kb(p["id"]), parse_mode="HTML"
+                    reply_markup=admin_purchase_kb(p["id"], has_wallet=has_wallet), parse_mode="HTML"
                 )
             except Exception:
                 await callback.message.answer(
                     text + "\n📸 Скриншот: прикреплён (ошибка показа)",
-                    reply_markup=admin_purchase_kb(p["id"]), parse_mode="HTML"
+                    reply_markup=admin_purchase_kb(p["id"], has_wallet=has_wallet), parse_mode="HTML"
                 )
         else:
             text += "\n⚠️ Скриншот не загружен"
             await callback.message.answer(
-                text, reply_markup=admin_purchase_kb(p["id"]), parse_mode="HTML"
+                text, reply_markup=admin_purchase_kb(p["id"], has_wallet=has_wallet), parse_mode="HTML"
             )
     await callback.answer()
 
@@ -884,6 +892,32 @@ async def admin_reject_purchase(callback: CallbackQuery):
             f"❌ Заказ #{display_order_id} — <b>ОТКЛОНЁН</b>", parse_mode="HTML"
         )
     await callback.answer("Оплата отклонена")
+
+
+@router.callback_query(F.data.startswith("admin_remind_wallet:"))
+async def admin_remind_wallet_handler(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        return
+    purchase_id = int(callback.data.split(":")[1])
+    purchase = await db.get_purchase(purchase_id)
+    if not purchase:
+        await callback.answer("Заказ не найден", show_alert=True)
+        return
+    user = await db.get_user(purchase["telegram_id"])
+    if not user:
+        await callback.answer("Пользователь не найден", show_alert=True)
+        return
+    user_lang = user.get("language", "ru") if user else "ru"
+    try:
+        await callback.bot.send_message(
+            purchase["telegram_id"],
+            get_text(user_lang, "wallet_required_activation", package_name=purchase["package_name"]),
+            reply_markup=wallet_required_kb(purchase["package_id"], user_lang),
+            parse_mode="HTML"
+        )
+        await callback.answer("Напоминание о привязке кошелька отправлено инвестору!", show_alert=True)
+    except Exception as e:
+        await callback.answer(f"Не удалось отправить: {e}", show_alert=True)
 
 
 @router.callback_query(F.data == "admin:users")

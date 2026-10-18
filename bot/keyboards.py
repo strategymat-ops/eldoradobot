@@ -104,18 +104,27 @@ def packages_list_kb(packages: list[dict]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def package_detail_kb(package_id: int, lang: str = "ru") -> InlineKeyboardMarkup:
+def package_detail_kb(package_id: int, lang: str = "ru", has_wallet: bool = True) -> InlineKeyboardMarkup:
     calc_text = {
         "ru": "🧮 Калькулятор прибыли",
         "en": "🧮 Profit Calculator",
         "es": "🧮 Calculadora de Ganancias",
     }.get(lang, "🧮 Калькулятор прибыли")
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=get_text(lang, "btn_buy"), callback_data=f"buy:{package_id}")],
-        [InlineKeyboardButton(text=calc_text, callback_data=f"calc:{package_id}")],
-        [InlineKeyboardButton(text=get_text(lang, "btn_wallet"), callback_data=f"profile:set_wallet:buy:{package_id}")],
-        [InlineKeyboardButton(text=get_text(lang, "btn_back_miners"), callback_data="packages_list")],
-    ])
+    if not has_wallet:
+        buttons = [
+            [InlineKeyboardButton(text=get_text(lang, "btn_bind_wallet_first"), callback_data=f"profile:set_wallet:buy:{package_id}")],
+            [InlineKeyboardButton(text=get_text(lang, "btn_buy"), callback_data=f"buy:{package_id}")],
+            [InlineKeyboardButton(text=calc_text, callback_data=f"calc:{package_id}")],
+            [InlineKeyboardButton(text=get_text(lang, "btn_back_miners"), callback_data="packages_list")],
+        ]
+    else:
+        buttons = [
+            [InlineKeyboardButton(text=get_text(lang, "btn_buy"), callback_data=f"buy:{package_id}")],
+            [InlineKeyboardButton(text=calc_text, callback_data=f"calc:{package_id}")],
+            [InlineKeyboardButton(text=get_text(lang, "btn_wallet"), callback_data=f"profile:set_wallet:buy:{package_id}")],
+            [InlineKeyboardButton(text=get_text(lang, "btn_back_miners"), callback_data="packages_list")],
+        ]
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 def calculator_back_kb(package_id: int, lang: str = "ru") -> InlineKeyboardMarkup:
@@ -143,7 +152,7 @@ def payment_confirm_kb(purchase_id: int, wallets: list[dict] | None = None) -> I
 
 def wallet_required_kb(package_id: int, lang: str = "ru") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=get_text(lang, "btn_wallet"), callback_data=f"profile:set_wallet:buy:{package_id}")],
+        [InlineKeyboardButton(text=get_text(lang, "btn_bind_wallet_first"), callback_data=f"profile:set_wallet:buy:{package_id}")],
         [InlineKeyboardButton(text=get_text(lang, "btn_back_miners"), callback_data=f"pkg:{package_id}")],
     ])
 
@@ -177,11 +186,21 @@ def admin_panel_kb() -> InlineKeyboardMarkup:
     ])
 
 
-def admin_purchase_kb(purchase_id: int) -> InlineKeyboardMarkup:
+def admin_purchase_kb(purchase_id: int, has_wallet: bool = True) -> InlineKeyboardMarkup:
+    if has_wallet:
+        return InlineKeyboardMarkup(inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"admin_confirm:{purchase_id}"),
+                InlineKeyboardButton(text="❌ Отклонить", callback_data=f"admin_reject:{purchase_id}"),
+            ],
+        ])
     return InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"admin_confirm:{purchase_id}"),
+            InlineKeyboardButton(text="⚠️ Напомнить о кошельке", callback_data=f"admin_remind_wallet:{purchase_id}"),
             InlineKeyboardButton(text="❌ Отклонить", callback_data=f"admin_reject:{purchase_id}"),
+        ],
+        [
+            InlineKeyboardButton(text="🔒 Подтвердить (кошелек не привязан)", callback_data=f"admin_confirm:{purchase_id}"),
         ],
     ])
 

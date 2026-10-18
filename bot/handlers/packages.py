@@ -94,9 +94,16 @@ async def show_package_detail(callback: CallbackQuery):
         price=pkg['price']
     )
 
+    user_wallet = user.get("wallet_address") or "" if user else ""
+    has_wallet = is_evm_wallet(user_wallet)
+    if has_wallet:
+        text += get_text(lang, "wallet_status_bound", wallet=html_escape(user_wallet))
+    else:
+        text += get_text(lang, "wallet_status_unbound")
+
     await callback.message.edit_text(
         text,
-        reply_markup=package_detail_kb(package_id, lang),
+        reply_markup=package_detail_kb(package_id, lang, has_wallet=has_wallet),
         parse_mode="HTML"
     )
     await callback.answer()
@@ -209,8 +216,17 @@ async def buy_package(callback: CallbackQuery, state: FSMContext):
         )
         return
 
-    # Create purchase record
+    # Create purchase record (requires linked wallet)
     purchase_id = await db.create_purchase(user["id"], package_id, pkg["price"])
+    if not purchase_id:
+        await callback.message.edit_text(
+            get_text(lang, "wallet_required"),
+            reply_markup=wallet_required_kb(package_id, lang),
+            parse_mode="HTML"
+        )
+        await callback.answer("Сначала привяжите кошелек выплат!", show_alert=True)
+        return
+
     price = pkg["price"]
 
     # Build wallet list for message
@@ -279,6 +295,18 @@ async def request_payment_proof(callback: CallbackQuery, state: FSMContext):
     user = await db.get_user(callback.from_user.id)
     lang = user.get("language", "ru") if user else "ru"
     purchase_id = int(callback.data.split(":")[1])
+    purchase = await db.get_purchase(purchase_id)
+
+    user_wallet = user.get("wallet_address") or "" if user else ""
+    if not is_evm_wallet(user_wallet):
+        pkg_id = purchase.get("package_id") if purchase else 1
+        await callback.message.edit_text(
+            get_text(lang, "wallet_required"),
+            reply_markup=wallet_required_kb(pkg_id, lang),
+            parse_mode="HTML"
+        )
+        await callback.answer("Сначала привяжите кошелек выплат!", show_alert=True)
+        return
 
     await state.set_state(PaymentStates.waiting_proof)
     await state.update_data(purchase_id=purchase_id, lang=lang)
@@ -301,9 +329,20 @@ async def receive_payment_proof_photo(message: Message, state: FSMContext):
         await state.clear()
         return
 
+    user = await db.get_user(message.from_user.id)
+    user_wallet = user.get("wallet_address") or "" if user else ""
+    purchase = await db.get_purchase(purchase_id)
+    if not is_evm_wallet(user_wallet):
+        pkg_id = purchase.get("package_id") if purchase else 1
+        await message.answer(
+            get_text(lang, "wallet_required"),
+            reply_markup=wallet_required_kb(pkg_id, lang),
+            parse_mode="HTML"
+        )
+        return
+
     file_id = message.photo[-1].file_id
     await db.update_purchase_proof(purchase_id, file_id)
-    purchase = await db.get_purchase(purchase_id)
     display_id = format_display_id(purchase_id, 28430)
 
     await message.answer(
@@ -322,11 +361,12 @@ async def receive_payment_proof_photo(message: Message, state: FSMContext):
                 amount=purchase['amount'],
                 id=display_id
             )
+            admin_text += f"\n💳 <b>Кошелек выплат:</b> <code>{html_escape(user_wallet)}</code> ✅"
             await message.bot.send_photo(
                 admin_id,
                 photo=file_id,
                 caption=admin_text,
-                reply_markup=admin_purchase_kb(purchase_id),
+                reply_markup=admin_purchase_kb(purchase_id, has_wallet=True),
                 parse_mode="HTML"
             )
         except Exception:
@@ -346,9 +386,20 @@ async def receive_payment_proof_doc(message: Message, state: FSMContext):
         await state.clear()
         return
 
+    user = await db.get_user(message.from_user.id)
+    user_wallet = user.get("wallet_address") or "" if user else ""
+    purchase = await db.get_purchase(purchase_id)
+    if not is_evm_wallet(user_wallet):
+        pkg_id = purchase.get("package_id") if purchase else 1
+        await message.answer(
+            get_text(lang, "wallet_required"),
+            reply_markup=wallet_required_kb(pkg_id, lang),
+            parse_mode="HTML"
+        )
+        return
+
     file_id = message.document.file_id
     await db.update_purchase_proof(purchase_id, file_id)
-    purchase = await db.get_purchase(purchase_id)
     display_id = format_display_id(purchase_id, 28430)
 
     await message.answer(
@@ -366,11 +417,12 @@ async def receive_payment_proof_doc(message: Message, state: FSMContext):
                 amount=purchase['amount'],
                 id=display_id
             )
+            admin_text += f"\n💳 <b>Кошелек выплат:</b> <code>{html_escape(user_wallet)}</code> ✅"
             await message.bot.send_document(
                 admin_id,
                 document=file_id,
                 caption=admin_text,
-                reply_markup=admin_purchase_kb(purchase_id),
+                reply_markup=admin_purchase_kb(purchase_id, has_wallet=True),
                 parse_mode="HTML"
             )
         except Exception:
@@ -394,6 +446,17 @@ async def receive_payment_proof_text(message: Message, state: FSMContext):
     if not purchase:
         await message.answer("Error")
         await state.clear()
+        return
+
+    user = await db.get_user(message.from_user.id)
+    user_wallet = user.get("wallet_address") or "" if user else ""
+    if not is_evm_wallet(user_wallet):
+        pkg_id = purchase.get("package_id") if purchase else 1
+        await message.answer(
+            get_text(lang, "wallet_required"),
+            reply_markup=wallet_required_kb(pkg_id, lang),
+            parse_mode="HTML"
+        )
         return
 
     txid = message.text.strip()
@@ -434,6 +497,7 @@ async def receive_payment_proof_text(message: Message, state: FSMContext):
                 amount=purchase['amount'],
                 id=display_id
             )
+            admin_text += f"\n💳 <b>Кошелек выплат:</b> <code>{html_escape(user_wallet)}</code> ✅"
             msg = (
                 f"{admin_text}\n\n"
                 f"🔗 TxID: <code>{html_escape(txid)}</code>\n"
@@ -444,7 +508,7 @@ async def receive_payment_proof_text(message: Message, state: FSMContext):
             await message.bot.send_message(
                 admin_id,
                 msg,
-                reply_markup=admin_purchase_kb(purchase_id),
+                reply_markup=admin_purchase_kb(purchase_id, has_wallet=True),
                 parse_mode="HTML"
             )
         except Exception:

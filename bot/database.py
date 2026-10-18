@@ -682,8 +682,11 @@ async def get_broadcast_target_users() -> list[int]:
 # PURCHASE OPERATIONS
 # ═══════════════════════════════════════════
 
-async def create_purchase(user_id: int, package_id: int, amount: float) -> int:
+async def create_purchase(user_id: int, package_id: int, amount: float) -> int | None:
     async with pool.acquire() as db:
+        user = await db.fetchrow("SELECT wallet_address FROM users WHERE id = $1", user_id)
+        if not user or not user["wallet_address"]:
+            return None
         purchase_id = await db.fetchval(
             "INSERT INTO purchases (user_id, package_id, amount, status) VALUES ($1, $2, $3, 'pending') RETURNING id",
             user_id, package_id, amount
@@ -696,7 +699,7 @@ async def get_purchase(purchase_id: int) -> dict | None:
             """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji, 
                       pkg.duration_days, pkg.daily_percent as package_daily_percent,
                       pkg.referral_percent as package_referral_percent,
-                      u.telegram_id, u.username, u.full_name as user_name
+                      u.telegram_id, u.username, u.full_name as user_name, u.wallet_address
                FROM purchases p 
                JOIN packages pkg ON p.package_id = pkg.id
                JOIN users u ON p.user_id = u.id
@@ -712,9 +715,19 @@ async def update_purchase_proof(purchase_id: int, file_id: str):
             file_id, purchase_id
         )
 
-async def confirm_purchase(purchase_id: int, duration_days: int = 0, daily_percent: float = 0.0):
-    """Confirm a purchase and set it to infinite/perpetual status (expires_at = NULL)."""
+async def confirm_purchase(purchase_id: int, duration_days: int = 0, daily_percent: float = 0.0) -> bool:
+    """Confirm a purchase and set it to infinite/perpetual status (expires_at = NULL).
+    Guarantees user has a linked payout wallet before confirming."""
     async with pool.acquire() as db:
+        row = await db.fetchrow(
+            """SELECT u.wallet_address FROM purchases p
+               JOIN users u ON p.user_id = u.id
+               WHERE p.id = $1""",
+            purchase_id
+        )
+        if not row or not row["wallet_address"]:
+            return False
+
         await db.execute(
             """UPDATE purchases 
                SET status = 'confirmed', 
@@ -725,6 +738,7 @@ async def confirm_purchase(purchase_id: int, duration_days: int = 0, daily_perce
                WHERE id = $2""",
             daily_percent, purchase_id
         )
+        return True
 
 async def reject_purchase(purchase_id: int, note: str = ""):
     async with pool.acquire() as db:
@@ -737,7 +751,7 @@ async def get_pending_purchases() -> list[dict]:
     async with pool.acquire() as db:
         rows = await db.fetch(
             """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji,
-                      u.telegram_id, u.username, u.full_name as user_name
+                      u.telegram_id, u.username, u.full_name as user_name, u.wallet_address
                FROM purchases p
                JOIN packages pkg ON p.package_id = pkg.id
                JOIN users u ON p.user_id = u.id
@@ -753,6 +767,18 @@ async def get_user_purchases(user_id: int) -> list[dict]:
                FROM purchases p
                JOIN packages pkg ON p.package_id = pkg.id
                WHERE p.user_id = $1
+               ORDER BY p.created_at DESC""",
+            user_id
+        )
+        return [dict(row) for row in rows]
+
+async def get_user_pending_purchases(user_id: int) -> list[dict]:
+    async with pool.acquire() as db:
+        rows = await db.fetch(
+            """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji
+               FROM purchases p
+               JOIN packages pkg ON p.package_id = pkg.id
+               WHERE p.user_id = $1 AND p.status = 'pending'
                ORDER BY p.created_at DESC""",
             user_id
         )
