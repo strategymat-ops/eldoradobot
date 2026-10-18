@@ -125,6 +125,9 @@ async def menu_navigation(callback: CallbackQuery):
     elif action == "admin":
         from bot.handlers.admin import show_admin_panel
         await show_admin_panel(callback.message)
+    elif action == "support":
+        from bot.handlers.support import cmd_support
+        await cmd_support(callback, None)
     else:
         await callback.message.answer("❓ Неизвестная команда.")
     await callback.answer()

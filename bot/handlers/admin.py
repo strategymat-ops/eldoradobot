@@ -1837,7 +1837,9 @@ async def admin_cleanup_do_all(callback: CallbackQuery):
 async def admin_cleanup_do_support(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
         return
-    t_del, m_del = await db.cleanup_support_history(days=0)
+    res = await db.cleanup_support_history(days=0)
+    t_del = res.get("deleted_tickets", 0)
+    m_del = res.get("deleted_messages", 0)
     await callback.answer(f"Удалено {t_del} закрытых тикетов и {m_del} сообщений", show_alert=True)
     await admin_cleanup_menu(callback)
 
@@ -1846,7 +1848,8 @@ async def admin_cleanup_do_support(callback: CallbackQuery):
 async def admin_cleanup_do_purchases(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
         return
-    p_del = await db.cleanup_rejected_and_abandoned_purchases(abandoned_days=1)
+    res = await db.cleanup_rejected_and_abandoned_purchases(abandoned_days=1)
+    p_del = res.get("deleted_rejected", 0) + res.get("deleted_abandoned", 0)
     await callback.answer(f"Удалено {p_del} отклонённых и брошенных заявок", show_alert=True)
     await admin_cleanup_menu(callback)
 

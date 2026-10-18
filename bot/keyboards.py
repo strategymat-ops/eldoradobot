@@ -409,6 +409,45 @@ def admin_ticket_kb(ticket_id: int) -> InlineKeyboardMarkup:
     ])
 
 
+def support_cancel_kb(lang: str = "ru") -> InlineKeyboardMarkup:
+    cancel_text = {
+        "ru": "❌ Отменить обращение",
+        "en": "❌ Cancel Inquiry",
+        "es": "❌ Cancelar Solicitud",
+    }.get(lang, "❌ Отменить обращение")
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=cancel_text, callback_data="support_cancel")],
+    ])
+
+
+def user_ticket_status_kb(ticket_id: int, lang: str = "ru") -> InlineKeyboardMarkup:
+    add_text = {
+        "ru": "💬 Дополнить сообщение",
+        "en": "💬 Add Details",
+        "es": "💬 Añadir Detalles",
+    }.get(lang, "💬 Дополнить сообщение")
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=add_text, callback_data=f"user_reply_ticket:{ticket_id}")],
+    ])
+
+
+def user_ticket_reply_kb(ticket_id: int, lang: str = "ru") -> InlineKeyboardMarkup:
+    reply_text = {
+        "ru": "💬 Ответить поддержке",
+        "en": "💬 Reply to Support",
+        "es": "💬 Responder al Soporte",
+    }.get(lang, "💬 Ответить поддержке")
+    resolved_text = {
+        "ru": "✅ Вопрос решён (Закрыть)",
+        "en": "✅ Resolved (Close)",
+        "es": "✅ Resuelto (Cerrar)",
+    }.get(lang, "✅ Вопрос решён (Закрыть)")
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=reply_text, callback_data=f"user_reply_ticket:{ticket_id}")],
+        [InlineKeyboardButton(text=resolved_text, callback_data=f"user_close_ticket:{ticket_id}")],
+    ])
+
+
 # ===========================================
 # REFERRAL
 # ===========================================
