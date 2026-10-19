@@ -100,7 +100,7 @@ def _build_package_features(package: dict) -> str:
         f"🏰 За неделю: {_format_usdt(weekly_profit)} USDT\n"
         f"🏰 За месяц (30 дн.): {_format_usdt(monthly_profit)} USDT\n"
         f"🎁 Реферальный бонус: {_format_usdt(referral_percent)}%\n"
-        "📥 Cashout: по субботам"
+        "📥 Cashout: автоматически каждый день в течение суток"
     )
 
 
@@ -778,7 +778,7 @@ async def admin_export_csv(callback: CallbackQuery):
     await callback.message.answer_document(
         document=file, 
         caption=(
-            f"📊 <b>Субботний отчет выплат #{payout['id']}</b>\n"
+            f"📊 <b>Реестр ежедневных выплат #{payout['id']}</b>\n"
             f"Пользователей в CSV: <b>{payout['users_count']}</b>\n"
             f"Сумма к выплате: <b>{payout['total_amount']:.2f} USDT</b>"
             f"{missing_text}\n\n"
@@ -813,7 +813,7 @@ async def admin_mark_payout_paid(callback: CallbackQuery):
         try:
             await callback.bot.send_message(
                 item["telegram_id"],
-                "🏮 <b>Субботняя выплата отправлена</b>\n\n"
+                "🏮 <b>Ежедневная выплата дивидендов отправлена</b>\n\n"
                 f"Сумма: <b>{item['amount']:.2f} USDT</b>\n"
                 f"Кошелек: <code>{html_escape(item['wallet_address'])}</code>\n"
                 f"Отчет: #{run_id}",

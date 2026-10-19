@@ -142,12 +142,12 @@ async def calculate_roi(callback: CallbackQuery):
             f"🎁 <b>Реферальный бонус:</b> <code>{referral_percent:.0f}%</code></blockquote>\n\n"
             f"📊 <b>Прогноз начислений капитала:</b>\n"
             f"├─ 💰 За 1 день: <b>+{daily_profit:,.2f} USDT</b>\n"
-            f"├─ 🗓 За неделю (субботний Cashout): <b>+{weekly_profit:,.2f} USDT</b>\n"
+            f"├─ 🗓 За 7 дней (выплаты ежедневно): <b>+{weekly_profit:,.2f} USDT</b>\n"
             f"├─ 📅 За 30 дней: <b>+{monthly_profit:,.2f} USDT</b>\n"
             f"└─ 🏆 <b>За 1 год (365 дн.):</b> <b>+{annual_profit:,.2f} USDT</b>\n\n"
             f"📈 <b>Годовая доходность (APY):</b>\n"
             f"<code>{progress}</code> (+{apy_percent:.1f}% в год)\n\n"
-            "<i>Все контракты бессрочны. Начисления производятся каждый день, выплаты — по субботам.</i>"
+            "<i>Все контракты бессрочны. Начисления производятся каждый день, выплаты осуществляются автоматически ежедневно в течение суток.</i>"
         ),
         "en": (
             f"🧮 <b>PROFIT CALCULATOR — {html_escape(pkg.get('emoji', '📦'))} {html_escape(pkg['name'])}</b> ⚜️\n\n"
@@ -157,12 +157,12 @@ async def calculate_roi(callback: CallbackQuery):
             f"🎁 <b>Referral Bonus:</b> <code>{referral_percent:.0f}%</code></blockquote>\n\n"
             f"📊 <b>Projected Returns:</b>\n"
             f"├─ 💰 Daily Profit: <b>+{daily_profit:,.2f} USDT</b>\n"
-            f"├─ 🗓 Weekly Payout (Saturday): <b>+{weekly_profit:,.2f} USDT</b>\n"
+            f"├─ 🗓 7-Day Profit (Daily Payouts): <b>+{weekly_profit:,.2f} USDT</b>\n"
             f"├─ 📅 30-Day Total: <b>+{monthly_profit:,.2f} USDT</b>\n"
             f"└─ 🏆 <b>Annual Revenue (365 days):</b> <b>+{annual_profit:,.2f} USDT</b>\n\n"
             f"📈 <b>Annual Percentage Yield (APY):</b>\n"
             f"<code>{progress}</code> (+{apy_percent:.1f}% APY)\n\n"
-            "<i>All contracts are perpetual. Accruals occur daily; payouts are sent every Saturday.</i>"
+            "<i>All contracts are perpetual. Accruals and automated payouts occur daily throughout 24 hours.</i>"
         ),
         "es": (
             f"🧮 <b>CALCULADORA DE GANANCIAS — {html_escape(pkg.get('emoji', '📦'))} {html_escape(pkg['name'])}</b> ⚜️\n\n"
@@ -172,12 +172,12 @@ async def calculate_roi(callback: CallbackQuery):
             f"🎁 <b>Bono de Afiliado:</b> <code>{referral_percent:.0f}%</code></blockquote>\n\n"
             f"📊 <b>Proyección de Rendimientos:</b>\n"
             f"├─ 💰 Por 1 día: <b>+{daily_profit:,.2f} USDT</b>\n"
-            f"├─ 🗓 Por semana (cobro de sábado): <b>+{weekly_profit:,.2f} USDT</b>\n"
+            f"├─ 🗓 En 7 días (pagos diarios): <b>+{weekly_profit:,.2f} USDT</b>\n"
             f"├─ 📅 Por 30 días: <b>+{monthly_profit:,.2f} USDT</b>\n"
             f"└─ 🏆 <b>Ingreso Anual (365 días):</b> <b>+{annual_profit:,.2f} USDT</b>\n\n"
             f"📈 <b>Rendimiento Anual (APY):</b>\n"
             f"<code>{progress}</code> (+{apy_percent:.1f}% al año)\n\n"
-            "<i>Contratos perpetuos. Rendimiento diario y pagos todos los sábados.</i>"
+            "<i>Contratos perpetuos. Rendimiento diario y pagos automáticos todos los días durante las 24 horas.</i>"
         ),
     }
     text = calc_headers.get(lang, calc_headers["ru"])

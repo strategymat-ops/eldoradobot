@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 import asyncpg
 from datetime import datetime, date, timedelta
 from bot.config import DATABASE_URL, BEP20_USDT_WALLET, ERC20_USDT_WALLET, get_db_ssl_context
@@ -7,6 +8,37 @@ from bot.config import DATABASE_URL, BEP20_USDT_WALLET, ERC20_USDT_WALLET, get_d
 logger = logging.getLogger(__name__)
 
 pool = None
+
+# ═══════════════════════════════════════════
+# IN-MEMORY TTL CACHE (Render Free Tier 512MB RAM Optimization)
+# ═══════════════════════════════════════════
+_PACKAGES_CACHE = None
+_PACKAGES_CACHE_TIME = 0.0
+
+_WALLETS_CACHE = None
+_WALLETS_CACHE_TIME = 0.0
+
+_SETTINGS_CACHE = None
+_SETTINGS_CACHE_TIME = 0.0
+
+CACHE_TTL = 60.0  # 60 seconds TTL for static catalog data
+
+
+def invalidate_cache(cache_type: str | None = None):
+    """Invalidate in-memory cache when administrative updates occur."""
+    global _PACKAGES_CACHE, _PACKAGES_CACHE_TIME
+    global _WALLETS_CACHE, _WALLETS_CACHE_TIME
+    global _SETTINGS_CACHE, _SETTINGS_CACHE_TIME
+    if cache_type == "packages" or cache_type is None:
+        _PACKAGES_CACHE = None
+        _PACKAGES_CACHE_TIME = 0.0
+    if cache_type == "wallets" or cache_type is None:
+        _WALLETS_CACHE = None
+        _WALLETS_CACHE_TIME = 0.0
+    if cache_type == "settings" or cache_type is None:
+        _SETTINGS_CACHE = None
+        _SETTINGS_CACHE_TIME = 0.0
+
 
 async def init_db():
     global pool
@@ -20,20 +52,24 @@ async def init_db():
                 pool = await asyncpg.create_pool(
                     DATABASE_URL,
                     ssl=ssl_ctx,
-                    min_size=1,
-                    max_size=5,
-                    timeout=25.0,
-                    command_timeout=30.0
+                    min_size=2,
+                    max_size=8,
+                    max_inactive_connection_lifetime=300.0,
+                    max_queries=50000,
+                    timeout=20.0,
+                    command_timeout=25.0
                 )
             else:
                 pool = await asyncpg.create_pool(
                     DATABASE_URL,
-                    min_size=1,
-                    max_size=5,
-                    timeout=25.0,
-                    command_timeout=30.0
+                    min_size=2,
+                    max_size=8,
+                    max_inactive_connection_lifetime=300.0,
+                    max_queries=50000,
+                    timeout=20.0,
+                    command_timeout=25.0
                 )
-            logger.info("Database pool established successfully on attempt %d", attempt)
+            logger.info("Database pool established successfully on attempt %d (size: 2-8)", attempt)
             break
         except Exception as e:
             last_err = e
@@ -236,16 +272,35 @@ async def init_db():
                 if current_max < start_val:
                     await db.execute(f"SELECT setval('{has_serial}', {start_val}, false)")
 
+        # High-Performance Indexes for Render Free Tier (512MB RAM & Shared CPU optimization)
+        await db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_users_referrer_id ON users(referrer_id);
+            CREATE INDEX IF NOT EXISTS idx_users_wallet_address ON users(wallet_address) WHERE wallet_address IS NOT NULL AND wallet_address <> '';
+            CREATE INDEX IF NOT EXISTS idx_users_balance ON users(balance) WHERE balance > 0;
+            CREATE INDEX IF NOT EXISTS idx_purchases_user_id ON purchases(user_id);
+            CREATE INDEX IF NOT EXISTS idx_purchases_user_status ON purchases(user_id, status);
+            CREATE INDEX IF NOT EXISTS idx_purchases_status ON purchases(status);
+            CREATE INDEX IF NOT EXISTS idx_purchases_accrual ON purchases(status, accrued_until) WHERE status = 'confirmed';
+            CREATE INDEX IF NOT EXISTS idx_transactions_user_id ON transactions(user_id);
+            CREATE INDEX IF NOT EXISTS idx_transactions_created_at ON transactions(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_support_tickets_user_id ON support_tickets(user_id);
+            CREATE INDEX IF NOT EXISTS idx_support_tickets_telegram_id ON support_tickets(telegram_id);
+            CREATE INDEX IF NOT EXISTS idx_support_tickets_status ON support_tickets(status);
+            CREATE INDEX IF NOT EXISTS idx_support_messages_ticket_id ON support_messages(ticket_id);
+            CREATE INDEX IF NOT EXISTS idx_payout_items_run_id ON payout_items(payout_run_id);
+            CREATE INDEX IF NOT EXISTS idx_payout_runs_status ON payout_runs(status);
+        """)
+
 
 async def seed_packages():
-    """Upsert luxury Spanish-themed packages: 5–500 USDT, 15% daily, infinite duration, daily auto-payout."""
+    """Upsert luxury Spanish-themed packages: 5–500 USDT, 15% daily, infinite duration, 24h auto-payout."""
     packages = [
         # (name, emoji, description, price, days, features, daily_percent, referral_percent, sort_order)
         (
             "🌹 La Rosa Andaluza",  "🌹",
             "Ла Роса Андалуса. Стартовый пакет облачного фарминга. / La Rosa Andaluza. Entry-level cloud farming contract. / La Rosa Andaluza. Contrato inicial de farming en la nube.",
             5.0, 0,
-            "💰 Контракт: 5 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 0.75 USDT\n📥 Выплаты: автоматически каждый день\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            "💰 Контракт: 5 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 0.75 USDT\n📥 Выплаты: автоматически каждый день в течение суток\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
             15.0, 10.0,
             1
         ),
@@ -253,7 +308,7 @@ async def seed_packages():
             "🗡️ El Conquistador",  "🗡️",
             "Эль Конкистадор. Первый уровень инвестора. / El Conquistador. First investor tier. / El Conquistador. Primer nivel de inversor.",
             10.0, 0,
-            "💰 Контракт: 10 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 1.50 USDT\n📥 Выплаты: автоматически каждый день\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            "💰 Контракт: 10 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 1.50 USDT\n📥 Выплаты: автоматически каждый день в течение суток\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
             15.0, 10.0,
             2
         ),
@@ -261,7 +316,7 @@ async def seed_packages():
             "💃 La Flamenca",  "💃",
             "Ла Фламенка. Усиленный пакет пассивного дохода. / La Flamenca. Enhanced passive income package. / La Flamenca. Paquete mejorado de ingresos pasivos.",
             25.0, 0,
-            "💰 Контракт: 25 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 3.75 USDT\n📥 Выплаты: автоматически каждый день\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            "💰 Контракт: 25 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 3.75 USDT\n📥 Выплаты: автоматически каждый день в течение суток\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
             15.0, 10.0,
             3
         ),
@@ -269,7 +324,7 @@ async def seed_packages():
             "🐂 El Torero",  "🐂",
             "Эль Тореро. Мощный контракт для уверенных инвесторов. / El Torero. Powerful contract for confident investors. / El Torero. Contrato potente para inversores decididos.",
             50.0, 0,
-            "💰 Контракт: 50 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 7.50 USDT\n📥 Выплаты: автоматически каждый день\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            "💰 Контракт: 50 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 7.50 USDT\n📥 Выплаты: автоматически каждый день в течение суток\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
             15.0, 10.0,
             4
         ),
@@ -277,7 +332,7 @@ async def seed_packages():
             "🏆 El Dorado",  "🏆",
             "Эль Дорадо. Золотой премиальный контракт империи. / El Dorado. Golden premium empire contract. / El Dorado. Contrato dorado premium del imperio.",
             100.0, 0,
-            "💰 Контракт: 100 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 15.00 USDT\n📥 Выплаты: автоматически каждый день\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            "💰 Контракт: 100 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 15.00 USDT\n📥 Выплаты: автоматически каждый день в течение суток\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
             15.0, 10.0,
             5
         ),
@@ -285,7 +340,7 @@ async def seed_packages():
             "👑 La Corona Real",  "👑",
             "Ла Корона Реаль. Королевский VIP-контракт. / La Corona Real. Royal VIP contract. / La Corona Real. Contrato VIP Real.",
             250.0, 0,
-            "💰 Контракт: 250 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 37.50 USDT\n📥 Выплаты: автоматически каждый день\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            "💰 Контракт: 250 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 37.50 USDT\n📥 Выплаты: автоматически каждый день в течение суток\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
             15.0, 10.0,
             6
         ),
@@ -293,7 +348,7 @@ async def seed_packages():
             "☀️ Sol Invictus",  "☀️",
             "Соль Инвиктус. Максимальный имперский контракт. / Sol Invictus. Maximum imperial contract. / Sol Invictus. Contrato imperial máximo.",
             500.0, 0,
-            "💰 Контракт: 500 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 75.00 USDT\n📥 Выплаты: автоматически каждый день\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            "💰 Контракт: 500 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 75.00 USDT\n📥 Выплаты: автоматически каждый день в течение суток\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
             15.0, 10.0,
             7
         ),
@@ -317,6 +372,7 @@ async def seed_packages():
                     sort_order = EXCLUDED.sort_order,
                     is_active = 1
             """, name, emoji, desc, price, days, features, daily_percent, referral_percent, sort_order)
+    invalidate_cache("packages")
 
 
 # ═══════════════════════════════════════════
@@ -472,16 +528,30 @@ async def extend_user_packages(user_id: int, days: int = 30):
 # ═══════════════════════════════════════════
 
 async def get_payment_wallets(active_only: bool = True) -> list[dict]:
+    global _WALLETS_CACHE, _WALLETS_CACHE_TIME
+    now = time.monotonic()
+    if _WALLETS_CACHE is not None and (now - _WALLETS_CACHE_TIME) < CACHE_TTL:
+        if active_only:
+            return [w for w in _WALLETS_CACHE if w.get("is_active") == 1]
+        return list(_WALLETS_CACHE)
+
     async with pool.acquire() as db:
         if active_only:
             rows = await db.fetch(
                 "SELECT * FROM payment_wallets WHERE is_active = 1 ORDER BY sort_order ASC, id ASC"
             )
+            # Fetch all to refresh cache
+            all_rows = await db.fetch("SELECT * FROM payment_wallets ORDER BY sort_order ASC, id ASC")
+            _WALLETS_CACHE = [dict(row) for row in all_rows]
+            _WALLETS_CACHE_TIME = now
+            return [dict(row) for row in rows]
         else:
             rows = await db.fetch(
                 "SELECT * FROM payment_wallets ORDER BY sort_order ASC, id ASC"
             )
-        return [dict(row) for row in rows]
+            _WALLETS_CACHE = [dict(row) for row in rows]
+            _WALLETS_CACHE_TIME = now
+            return [dict(row) for row in rows]
 
 async def add_payment_wallet(network: str, address: str, label: str = "") -> dict:
     async with pool.acquire() as db:
@@ -489,6 +559,7 @@ async def add_payment_wallet(network: str, address: str, label: str = "") -> dic
             "INSERT INTO payment_wallets (network, address, label) VALUES ($1, $2, $3) RETURNING *",
             network, address, label
         )
+        invalidate_cache("wallets")
         return dict(row)
 
 async def toggle_payment_wallet(wallet_id: int) -> dict | None:
@@ -497,13 +568,21 @@ async def toggle_payment_wallet(wallet_id: int) -> dict | None:
             "UPDATE payment_wallets SET is_active = CASE WHEN is_active = 1 THEN 0 ELSE 1 END WHERE id = $1 RETURNING *",
             wallet_id
         )
+        invalidate_cache("wallets")
         return dict(row) if row else None
 
 async def delete_payment_wallet(wallet_id: int):
     async with pool.acquire() as db:
         await db.execute("DELETE FROM payment_wallets WHERE id = $1", wallet_id)
+        invalidate_cache("wallets")
 
 async def get_payment_wallet(wallet_id: int) -> dict | None:
+    global _WALLETS_CACHE, _WALLETS_CACHE_TIME
+    now = time.monotonic()
+    if _WALLETS_CACHE is not None and (now - _WALLETS_CACHE_TIME) < CACHE_TTL:
+        for w in _WALLETS_CACHE:
+            if w.get("id") == wallet_id:
+                return w
     async with pool.acquire() as db:
         row = await db.fetchrow("SELECT * FROM payment_wallets WHERE id = $1", wallet_id)
         return dict(row) if row else None
@@ -536,6 +615,7 @@ async def update_payment_wallet(
         args.append(wallet_id)
         query = f"UPDATE payment_wallets SET {', '.join(fields)} WHERE id = ${idx} RETURNING *"
         row = await db.fetchrow(query, *args)
+        invalidate_cache("wallets")
         return dict(row) if row else None
 
 
@@ -553,9 +633,14 @@ async def set_setting(key: str, value: str):
             ON CONFLICT (key) DO UPDATE
             SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP
         """, key, str(value))
+        invalidate_cache("settings")
 
 
 async def get_referral_settings() -> dict:
+    global _SETTINGS_CACHE, _SETTINGS_CACHE_TIME
+    now = time.monotonic()
+    if _SETTINGS_CACHE is not None and (now - _SETTINGS_CACHE_TIME) < CACHE_TTL:
+        return dict(_SETTINGS_CACHE)
     bonus_multiplier_raw = await get_setting("referral_bonus_multiplier", "1.0")
     extension_days_raw = await get_setting("referral_join_extension_days", "30")
     headline = await get_setting("referral_headline_ru", "🏰 Имперская партнерская программа")
@@ -567,11 +652,13 @@ async def get_referral_settings() -> dict:
         join_extension_days = int(extension_days_raw)
     except ValueError:
         join_extension_days = 30
-    return {
+    _SETTINGS_CACHE = {
         "bonus_multiplier": bonus_multiplier,
         "join_extension_days": join_extension_days,
         "headline_ru": headline,
     }
+    _SETTINGS_CACHE_TIME = now
+    return dict(_SETTINGS_CACHE)
 
 
 async def update_referral_settings(bonus_multiplier: float | None = None,
@@ -583,20 +670,35 @@ async def update_referral_settings(bonus_multiplier: float | None = None,
         await set_setting("referral_join_extension_days", str(join_extension_days))
     if headline_ru is not None:
         await set_setting("referral_headline_ru", headline_ru)
+    invalidate_cache("settings")
 
 # ═══════════════════════════════════════════
 # PACKAGE OPERATIONS
 # ═══════════════════════════════════════════
 
 async def get_packages(active_only: bool = True) -> list[dict]:
-    async with pool.acquire() as db:
+    global _PACKAGES_CACHE, _PACKAGES_CACHE_TIME
+    now = time.monotonic()
+    if _PACKAGES_CACHE is not None and (now - _PACKAGES_CACHE_TIME) < CACHE_TTL:
         if active_only:
-            rows = await db.fetch("SELECT * FROM packages WHERE is_active = 1 ORDER BY sort_order ASC, price ASC")
-        else:
-            rows = await db.fetch("SELECT * FROM packages ORDER BY sort_order ASC, price ASC")
-        return [dict(row) for row in rows]
+            return [p for p in _PACKAGES_CACHE if p.get("is_active") == 1]
+        return list(_PACKAGES_CACHE)
+
+    async with pool.acquire() as db:
+        rows = await db.fetch("SELECT * FROM packages ORDER BY sort_order ASC, price ASC")
+        _PACKAGES_CACHE = [dict(row) for row in rows]
+        _PACKAGES_CACHE_TIME = now
+        if active_only:
+            return [p for p in _PACKAGES_CACHE if p.get("is_active") == 1]
+        return list(_PACKAGES_CACHE)
 
 async def get_package(package_id: int) -> dict | None:
+    global _PACKAGES_CACHE, _PACKAGES_CACHE_TIME
+    now = time.monotonic()
+    if _PACKAGES_CACHE is not None and (now - _PACKAGES_CACHE_TIME) < CACHE_TTL:
+        for p in _PACKAGES_CACHE:
+            if p.get("id") == package_id:
+                return p
     async with pool.acquire() as db:
         row = await db.fetchrow("SELECT * FROM packages WHERE id = $1", package_id)
         return dict(row) if row else None
@@ -621,6 +723,7 @@ async def create_package(
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1)
             RETURNING *
         """, name, emoji, description, price, duration_days, daily_percent, referral_percent, features, sort_order)
+        invalidate_cache("packages")
         return dict(row)
 
 
@@ -643,6 +746,7 @@ async def update_package(package_id: int, **fields) -> dict | None:
     query = f"UPDATE packages SET {', '.join(updates)} WHERE id = ${idx} RETURNING *"
     async with pool.acquire() as db:
         row = await db.fetchrow(query, *args)
+        invalidate_cache("packages")
         return dict(row) if row else None
 
 
@@ -652,12 +756,14 @@ async def toggle_package(package_id: int) -> dict | None:
             "UPDATE packages SET is_active = CASE WHEN is_active = 1 THEN 0 ELSE 1 END WHERE id = $1 RETURNING *",
             package_id
         )
+        invalidate_cache("packages")
         return dict(row) if row else None
 
 
 async def delete_package(package_id: int):
     async with pool.acquire() as db:
         await db.execute("DELETE FROM packages WHERE id = $1", package_id)
+        invalidate_cache("packages")
 
 
 async def get_package_sales_stats(package_id: int) -> dict:
@@ -798,7 +904,7 @@ async def get_user_active_packages(user_id: int) -> list[dict]:
         return [dict(row) for row in rows]
 
 async def accrue_daily_rewards() -> dict:
-    """Accrue daily reward credits for active confirmed purchases once per day (infinite contracts)."""
+    """Accrue daily reward credits for active confirmed purchases once per day (infinite contracts) in high-speed batches."""
     async with pool.acquire() as db:
         async with db.transaction():
             rows = await db.fetch("""
@@ -814,8 +920,15 @@ async def accrue_daily_rewards() -> dict:
                   AND p.daily_percent > 0
             """)
 
+            if not rows:
+                return {"items": 0, "total": 0.0}
+
             total = 0.0
             count = 0
+            purchase_updates = []
+            user_accruals = {}
+            tx_inserts = []
+
             for row in rows:
                 from_date = row["accrued_until"]
                 if from_date is None:
@@ -827,25 +940,36 @@ async def accrue_daily_rewards() -> dict:
                 if amount <= 0:
                     continue
 
-                await db.execute(
+                purchase_updates.append((row["accrue_to"], amount, row["id"]))
+                user_accruals[row["user_id"]] = user_accruals.get(row["user_id"], 0.0) + amount
+                tx_inserts.append((
+                    row["user_id"],
+                    amount,
+                    'daily_reward',
+                    f"Ежедневное начисление: {row['package_name']} ({days} дн.)"
+                ))
+                total += amount
+                count += 1
+
+            if purchase_updates:
+                await db.executemany(
                     """UPDATE purchases
                        SET accrued_until = $1, total_accrued = total_accrued + $2
                        WHERE id = $3""",
-                    row["accrue_to"], amount, row["id"]
+                    purchase_updates
                 )
-                await db.execute(
+                user_updates = [(amt, amt, uid) for uid, amt in user_accruals.items()]
+                await db.executemany(
                     """UPDATE users
-                       SET balance = balance + $1, total_earned = total_earned + $1
-                       WHERE id = $2""",
-                    amount, row["user_id"]
+                       SET balance = balance + $1, total_earned = total_earned + $2
+                       WHERE id = $3""",
+                    user_updates
                 )
-                await db.execute(
+                await db.executemany(
                     """INSERT INTO transactions (user_id, amount, type, description)
-                       VALUES ($1, $2, 'daily_reward', $3)""",
-                    row["user_id"], amount, f"Ежедневное начисление: {row['package_name']} ({days} дн.)"
+                       VALUES ($1, $2, $3, $4)""",
+                    tx_inserts
                 )
-                total += amount
-                count += 1
 
             return {"items": count, "total": total}
 
@@ -854,7 +978,7 @@ async def accrue_daily_rewards() -> dict:
 # ═══════════════════════════════════════════
 
 async def create_payout_run() -> dict:
-    """Create a payout snapshot for users with linked wallets."""
+    """Create a payout snapshot for users with linked wallets using bulk insertion."""
     async with pool.acquire() as db:
         async with db.transaction():
             await db.execute("DELETE FROM payout_runs WHERE status = 'draft'")
@@ -871,13 +995,15 @@ async def create_payout_run() -> dict:
                 "INSERT INTO payout_runs (total_amount, users_count) VALUES ($1, $2) RETURNING id",
                 total, len(users)
             )
-            for user in users:
-                await db.execute("""
-                    INSERT INTO payout_items (
-                        payout_run_id, user_id, telegram_id, username, full_name, wallet_address, amount
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-                """, run_id, user["id"], user["telegram_id"], user["username"], user["full_name"],
-                    user["wallet_address"], user["balance"])
+            items_data = [
+                (run_id, u["id"], u["telegram_id"], u["username"], u["full_name"], u["wallet_address"], u["balance"])
+                for u in users
+            ]
+            await db.executemany("""
+                INSERT INTO payout_items (
+                    payout_run_id, user_id, telegram_id, username, full_name, wallet_address, amount
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+            """, items_data)
             return {"id": run_id, "users_count": len(users), "total_amount": total}
 
 async def get_payout_run(run_id: int) -> dict | None:
@@ -896,6 +1022,7 @@ async def get_payout_items(run_id: int) -> list[dict]:
         return [dict(row) for row in rows]
 
 async def mark_payout_run_paid(run_id: int):
+    """Mark payout run paid and update balances/transactions in bulk."""
     async with pool.acquire() as db:
         async with db.transaction():
             run = await db.fetchrow("SELECT * FROM payout_runs WHERE id = $1 FOR UPDATE", run_id)
@@ -904,19 +1031,21 @@ async def mark_payout_run_paid(run_id: int):
             if run["status"] == "paid":
                 return
             items = await db.fetch("SELECT * FROM payout_items WHERE payout_run_id = $1", run_id)
-            for item in items:
-                await db.execute(
+            if items:
+                user_updates = [(item["amount"], item["user_id"]) for item in items]
+                await db.executemany(
                     """UPDATE users
                        SET balance = GREATEST(balance - $1, 0)
                        WHERE id = $2""",
-                    item["amount"], item["user_id"]
+                    user_updates
                 )
-                await db.execute(
+                tx_inserts = [(item["user_id"], -float(item["amount"]), f"Выплата #{run_id}") for item in items]
+                await db.executemany(
                     """INSERT INTO transactions (user_id, amount, type, description)
                        VALUES ($1, $2, 'payout', $3)""",
-                    item["user_id"], -float(item["amount"]), f"Выплата #{run_id}"
+                    tx_inserts
                 )
-                await db.execute("UPDATE payout_items SET status = 'paid' WHERE id = $1", item["id"])
+                await db.execute("UPDATE payout_items SET status = 'paid' WHERE payout_run_id = $1", run_id)
             await db.execute(
                 "UPDATE payout_runs SET status = 'paid', paid_at = CURRENT_TIMESTAMP WHERE id = $1",
                 run_id
