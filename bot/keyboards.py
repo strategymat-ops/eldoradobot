@@ -304,7 +304,7 @@ def admin_referral_kb() -> InlineKeyboardMarkup:
 
 def payout_run_kb(run_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✅ Пометить выплату отправленной", callback_data=f"admin_payout_paid:{run_id}")],
+        [InlineKeyboardButton(text="🚀 Ежедневная выплата дивидендов отправлена", callback_data=f"admin_payout_paid:{run_id}")],
         [InlineKeyboardButton(text="🔙 В админ-панель", callback_data="admin:panel")],
     ])
 

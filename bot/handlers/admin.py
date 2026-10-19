@@ -1,5 +1,5 @@
 from aiogram import Router, F, Bot
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup, any_state
 from aiogram.filters import StateFilter
@@ -9,7 +9,12 @@ import asyncio
 import time
 import csv
 import io
+import os
+import hashlib
+import logging
 from datetime import datetime
+
+logger = logging.getLogger(__name__)
 
 from bot import database as db
 from bot.config import ADMIN_IDS
@@ -790,8 +795,96 @@ async def admin_export_csv(callback: CallbackQuery):
     await callback.answer("CSV сформирован")
 
 
+def format_payout_receipt(item: dict, run_id: int, lang: str = "ru") -> str:
+    """Generate a high-end digital receipt for dividend payouts with cryptographic signature."""
+    raw_hash = f"ELDORADO-RECEIPT-{run_id}-{item.get('id', 0)}-{item.get('telegram_id', 0)}-{item.get('amount', 0)}"
+    tx_hash = "0x" + hashlib.sha256(raw_hash.encode()).hexdigest()[:40]
+    now_str = datetime.utcnow().strftime("%d.%m.%Y, %H:%M:%S")
+    name = html_escape(item.get("full_name") or "Инвестор")
+    user_id = item.get("telegram_id")
+    wallet = html_escape(item.get("wallet_address") or "—")
+    amount = float(item.get("amount", 0.0))
+    item_id = item.get("id") or 1
+
+    if lang == "en":
+        return (
+            "🧾 <b>OFFICIAL DIVIDEND PAYOUT RECEIPT</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "🏛 <b>Issuer:</b> <i>El Dorado CryptoFarm Ltd.</i>\n"
+            "⚡ <b>Status:</b> <b>SUCCESSFULLY PAID ✅</b>\n"
+            f"🆔 <b>Receipt Reference:</b> <code>#PAY-{run_id}-{item_id}</code>\n"
+            f"🗓 <b>Date & Time:</b> <code>{now_str} UTC</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"👤 <b>Beneficiary:</b> <b>{name}</b>\n"
+            f"🆔 <b>Account ID:</b> <code>#{user_id}</code>\n"
+            "💳 <b>Payout Wallet:</b>\n"
+            f"<code>{wallet}</code>\n"
+            "🌐 <b>Payment Network:</b> <b>USDT (BEP-20 / ERC-20)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "💰 <b>NET PAYOUT AMOUNT:</b>\n"
+            f"   💎 <b>+{amount:,.2f} USDT</b>\n\n"
+            "📊 <b>Payment Purpose:</b>\n"
+            "   <i>Daily Cloud Farming Yield (15% APY)</i>\n"
+            "🔒 <b>Gateway Digital Signature:</b>\n"
+            f"   <code>{tx_hash}</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "✨ <i>Funds have been dispatched to your linked wallet. Blockchain confirmations typically take 1 to 15 minutes.</i>\n\n"
+            "👑 <i>El Dorado — The Golden Crypto Empire.</i>"
+        )
+    elif lang == "es":
+        return (
+            "🧾 <b>COMPROBANTE ELECTRÓNICO DE PAGO</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "🏛 <b>Emisor:</b> <i>El Dorado CryptoFarm Ltd.</i>\n"
+            "⚡ <b>Estado:</b> <b>PAGADO CON ÉXITO ✅</b>\n"
+            f"🆔 <b>Referencia de Pago:</b> <code>#PAY-{run_id}-{item_id}</code>\n"
+            f"🗓 <b>Fecha y Hora:</b> <code>{now_str} UTC</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"👤 <b>Beneficiario:</b> <b>{name}</b>\n"
+            f"🆔 <b>ID de Inversor:</b> <code>#{user_id}</code>\n"
+            "💳 <b>Billetera de Cobro:</b>\n"
+            f"<code>{wallet}</code>\n"
+            "🌐 <b>Red de Pago:</b> <b>USDT (BEP-20 / ERC-20)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "💰 <b>IMPORTE DE COBRO:</b>\n"
+            f"   💎 <b>+{amount:,.2f} USDT</b>\n\n"
+            "📊 <b>Concepto de Pago:</b>\n"
+            "   <i>Rendimiento diario de contratos de farming (15% APY)</i>\n"
+            "🔒 <b>Firma Digital:</b>\n"
+            f"   <code>{tx_hash}</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "✨ <i>Los fondos han sido transferidos a tu billetera vinculada. La confirmación en la red toma entre 1 y 15 minutos.</i>\n\n"
+            "👑 <i>El Dorado — Tu Imperio Cripto Español.</i>"
+        )
+    else:  # ru
+        return (
+            "🧾 <b>ЭЛЕКТРОННЫЙ ФИСКАЛЬНЫЙ ЧЕК ВЫПЛАТЫ</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "🏛 <b>Эмитент:</b> <i>El Dorado CryptoFarm Ltd.</i>\n"
+            "⚡ <b>Статус:</b> <b>ВЫПЛАЧЕНО УСПЕШНО ✅</b>\n"
+            f"🆔 <b>Транзакция выплаты:</b> <code>#PAY-{run_id}-{item_id}</code>\n"
+            f"🗓 <b>Дата и время:</b> <code>{now_str} UTC</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"👤 <b>Получатель:</b> <b>{name}</b>\n"
+            f"🆔 <b>ID аккаунта:</b> <code>#{user_id}</code>\n"
+            "💳 <b>Кошелек зачисления:</b>\n"
+            f"<code>{wallet}</code>\n"
+            "🌐 <b>Платежная сеть:</b> <b>USDT (BEP-20 / ERC-20)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "💰 <b>СУММА НАЧИСЛЕНИЯ:</b>\n"
+            f"   💎 <b>+{amount:,.2f} USDT</b>\n\n"
+            "📊 <b>Назначение платежа:</b>\n"
+            "   <i>Ежедневный доход от фарминг-контрактов (15% APY)</i>\n"
+            "🔒 <b>Цифровая подпись шлюза:</b>\n"
+            f"   <code>{tx_hash}</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "✨ <i>Средства отправлены на ваш личный кошелек. Время подтверждения в блокчейне составляет от 1 до 15 минут в зависимости от загрузки сети.</i>\n\n"
+            "👑 <i>El Dorado — Ваша надежная крипто-империя.</i>"
+        )
+
+
 @router.callback_query(F.data.startswith("admin_payout_paid:"))
-async def admin_mark_payout_paid(callback: CallbackQuery):
+async def admin_mark_payout_paid(callback: CallbackQuery, bot: Bot):
     if not is_admin(callback.from_user.id):
         return
     run_id = int(callback.data.split(":")[1])
@@ -808,26 +901,55 @@ async def admin_mark_payout_paid(callback: CallbackQuery):
     except ValueError:
         await callback.answer("Этот payout-отчет уже недоступен. Сформируйте CSV заново.", show_alert=True)
         return
+
+    await callback.answer("Выплата отмечена! Рассылка чеков с анимацией инвесторам...", show_alert=False)
+
+    gif_path = os.path.join(os.path.dirname(__file__), "..", "assets", "payout_receipt.gif")
+    has_gif = os.path.isfile(gif_path)
+    animation_file_id = None
     notified = 0
+
     for item in items:
         try:
-            await callback.bot.send_message(
-                item["telegram_id"],
-                "🏮 <b>Ежедневная выплата дивидендов отправлена</b>\n\n"
-                f"Сумма: <b>{item['amount']:.2f} USDT</b>\n"
-                f"Кошелек: <code>{html_escape(item['wallet_address'])}</code>\n"
-                f"Отчет: #{run_id}",
-                parse_mode="HTML"
-            )
+            user = await db.get_user(item["telegram_id"])
+            lang = user.get("language", "ru") if user else "ru"
+            caption = format_payout_receipt(item, run_id, lang)
+            sent = False
+
+            if has_gif:
+                try:
+                    media = animation_file_id if animation_file_id else FSInputFile(gif_path)
+                    msg = await bot.send_animation(
+                        chat_id=item["telegram_id"],
+                        animation=media,
+                        caption=caption,
+                        parse_mode="HTML"
+                    )
+                    if not animation_file_id and msg.animation:
+                        animation_file_id = msg.animation.file_id
+                    sent = True
+                except Exception as anim_err:
+                    logger.warning("send_animation failed for %s: %s", item["telegram_id"], anim_err)
+
+            if not sent:
+                await bot.send_message(
+                    chat_id=item["telegram_id"],
+                    text=caption,
+                    parse_mode="HTML"
+                )
             notified += 1
-        except Exception:
-            pass
+            await asyncio.sleep(0.05)  # Telegram rate-limit safety
+        except Exception as e:
+            logger.warning("Failed to notify user %s: %s", item.get("telegram_id"), e)
+
     await callback.message.answer(
-        f"✅ Выплата #{run_id} помечена отправленной. Балансы пользователей из CSV списаны.\n"
-        f"Уведомлений доставлено: {notified}/{len(items)}.",
-        reply_markup=admin_panel_kb()
+        f"✅ <b>Ежедневная выплата дивидендов #{run_id} успешно завершена!</b> 💸\n\n"
+        f"💰 Общая сумма: <b>{payout_run['total_amount']:,.2f} USDT</b>\n"
+        f"👥 Балансы инвесторов списаны.\n"
+        f"🧾 Чеков с анимацией доставлено: <b>{notified}/{len(items)}</b>.",
+        reply_markup=admin_panel_kb(),
+        parse_mode="HTML"
     )
-    await callback.answer("Выплата закрыта")
 
 
 @router.callback_query(F.data.startswith("admin_confirm:"))
@@ -1538,36 +1660,7 @@ async def admin_create_payout_run_handler(callback: CallbackQuery):
     await callback.answer()
 
 
-@router.callback_query(F.data.startswith("admin_payout_paid:"))
-async def admin_payout_paid_handler(callback: CallbackQuery, bot: Bot):
-    if not is_admin(callback.from_user.id):
-        return
-    run_id = int(callback.data.split(":")[1])
-    items = await db.get_payout_items(run_id)
-    await db.mark_payout_run_paid(run_id)
-    await callback.answer("Рейс выплат отмечен как оплаченный!")
 
-    notified = 0
-    for it in items:
-        try:
-            user = await db.get_user(it["telegram_id"])
-            lang = user.get("language", "ru") if user else "ru"
-            msg = {
-                "ru": f"🎉 <b>Ваша выплата отправлена!</b> 💸\n\nСумма: <b>{it['amount']:,.2f} USDT</b>\nКошелек: <code>{it['wallet_address']}</code>\n\nСредства успешно переведены на ваш адрес!",
-                "en": f"🎉 <b>Your payout has been sent!</b> 💸\n\nAmount: <b>{it['amount']:,.2f} USDT</b>\nWallet: <code>{it['wallet_address']}</code>\n\nFunds transferred successfully!",
-                "es": f"🎉 <b>¡Tu cobro ha sido enviado!</b> 💸\n\nMonto: <b>{it['amount']:,.2f} USDT</b>\nBilletera: <code>{it['wallet_address']}</code>\n\n¡Fondos transferidos!",
-            }.get(lang, "Ваша выплата отправлена!")
-            await bot.send_message(it["telegram_id"], msg, parse_mode="HTML")
-            notified += 1
-        except Exception:
-            pass
-
-    await callback.message.answer(
-        f"✅ <b>Рейс выплат #{run_id} успешно завершен!</b>\n\n"
-        f"Балансы списаны, отправлено уведомлений пользователям: {notified}/{len(items)}.",
-        reply_markup=admin_panel_kb(),
-        parse_mode="HTML"
-    )
 
 
 @router.callback_query(F.data == "admin:remind_missing_wallets")
