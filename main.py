@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 
 async def handle_ping(request):
-    return web.Response(text="Bot is running! Crypto Farm is active.")
+    return web.Response(text="OK", content_type="text/plain")
 
 
 async def keep_alive_task():
@@ -149,6 +149,12 @@ async def main():
     dp.include_router(referral.router)
     dp.include_router(support.router)
     dp.include_router(admin.router)
+
+    # Global error handler: prevent tracebacks from ever leaking to Telegram users
+    @dp.error()
+    async def global_error_handler(event, exception=None):
+        logger.error("Unhandled bot exception caught safely: %s", exception or getattr(event, "exception", None), exc_info=True)
+        return True
 
     logger.info("Bot polling started! All systems operational.")
     try:

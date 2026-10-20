@@ -327,14 +327,26 @@ async def show_wallet_qr(callback: CallbackQuery):
         )
         await callback.answer("QR-код сформирован")
     except Exception as e:
-        await callback.answer(f"Ошибка создания QR: {e}", show_alert=True)
+        logger.error("QR generation error: %s", e)
+        await callback.answer("Не удалось сгенерировать QR-код. Скопируйте адрес вручную.", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("payment_address:"))
 async def show_payment_address(callback: CallbackQuery):
+    wallet_id_part = callback.data.split(":")[1] if ":" in callback.data else ""
+    address = ERC20_USDT_WALLET
+    if wallet_id_part and wallet_id_part.isdigit():
+        w = await db.get_payment_wallet(int(wallet_id_part))
+        if w and w.get("address"):
+            address = w["address"]
+    if not address:
+        active_wallets = await db.get_payment_wallets(active_only=True)
+        if active_wallets:
+            address = active_wallets[0]["address"]
+
     await callback.message.answer(
-        "📋 <b>USDT ERC20 address</b>\n\n"
-        f"<code>{html_escape(ERC20_USDT_WALLET)}</code>",
+        "📋 <b>USDT address</b>\n\n"
+        f"<code>{html_escape(address)}</code>",
         parse_mode="HTML",
     )
     await callback.answer("Адрес отправлен отдельным сообщением")

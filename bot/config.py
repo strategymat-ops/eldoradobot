@@ -6,7 +6,7 @@ load_dotenv()
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_IDS = [int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()]
-ERC20_USDT_WALLET = os.getenv("ERC20_USDT_WALLET", "0x67D77acC6B3eD3790B4B72c4C01A748719e6141e").strip()
+ERC20_USDT_WALLET = os.getenv("ERC20_USDT_WALLET", "").strip()
 BEP20_USDT_WALLET = os.getenv("BEP20_USDT_WALLET", ERC20_USDT_WALLET).strip()
 CRYPTO_WALLET = os.getenv("CRYPTO_WALLET", BEP20_USDT_WALLET).strip()
 
