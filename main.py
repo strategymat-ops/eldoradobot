@@ -3,6 +3,7 @@ import gc
 import logging
 import sys
 import os
+import time
 
 # Ensure all prints and logs are flushed immediately to Render console
 if hasattr(sys.stdout, "reconfigure"):
@@ -28,9 +29,93 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# ═══════════════════════════════════════════
+# WEB ARMOR & ANTI-SCANNER FIREWALL (WAF)
+# ═══════════════════════════════════════════
+_IP_REQUESTS: dict[str, list[float]] = {}
+_BLOCKED_IPS: dict[str, float] = {}
+_MAX_REQUESTS_PER_MINUTE = 20
 
-async def handle_ping(request):
-    return web.Response(text="OK", content_type="text/plain")
+_EXPLOIT_SIGNATURES = (
+    "..", ".env", ".git", "wp-", "admin", "php", "config", "backup",
+    "eval(", "select", "union", "insert", "drop", "passwd", "shadow",
+    "bin/sh", "cmd.exe", "powershell", "cgi-bin", "actuator", "swagger",
+    "graphql", "boaform", "shell", "setup", "v1/api", "server-status",
+    "telescope", "debug", ".aws", "credentials", "webhook", "token"
+)
+
+_SECURITY_HEADERS = {
+    "Server": "nginx",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "X-XSS-Protection": "1; mode=block",
+    "Cache-Control": "no-store, no-cache, must-revalidate",
+    "Pragma": "no-cache",
+    "Content-Security-Policy": "default-src 'none'",
+}
+
+@web.middleware
+async def security_firewall_middleware(request: web.Request, handler):
+    """Inspect and neutralize any browser terminal, curl, or scanner attacks."""
+    # 1. Reject prohibited methods (only GET & HEAD permitted)
+    if request.method not in ("GET", "HEAD"):
+        return web.Response(status=405, text="", headers=_SECURITY_HEADERS)
+
+    # 2. Extract real client IP (supporting Render's X-Forwarded-For header)
+    client_ip = (
+        request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        or request.remote
+        or "unknown"
+    )
+    now = time.monotonic()
+
+    # 3. Check if IP is in blacklist jail
+    if client_ip in _BLOCKED_IPS:
+        if now < _BLOCKED_IPS[client_ip]:
+            return web.Response(status=403, text="", headers=_SECURITY_HEADERS)
+        else:
+            del _BLOCKED_IPS[client_ip]
+
+    # 4. Proactive Exploit & Path Traversal Scanner Detection
+    full_target = f"{request.path.lower()}?{request.query_string.lower()}"
+    for sig in _EXPLOIT_SIGNATURES:
+        if sig in full_target:
+            logger.warning("WAF Defense: blocked exploit probe '%s' from IP %s", sig, client_ip)
+            _BLOCKED_IPS[client_ip] = now + 900  # 15 minutes jail
+            return web.Response(status=403, text="", headers=_SECURITY_HEADERS)
+
+    # 5. Anti-DoS Rate Limiting for external clients
+    if client_ip not in ("127.0.0.1", "::1", "localhost"):
+        reqs = [t for t in _IP_REQUESTS.get(client_ip, []) if now - t < 60]
+        if len(reqs) >= _MAX_REQUESTS_PER_MINUTE:
+            logger.warning("WAF Defense: rate limit exceeded for IP %s (%d reqs/min)", client_ip, len(reqs))
+            _BLOCKED_IPS[client_ip] = now + 300  # 5 minutes jail
+            return web.Response(status=429, text="", headers=_SECURITY_HEADERS)
+        reqs.append(now)
+        _IP_REQUESTS[client_ip] = reqs
+
+    # 6. Execute request handler with spoofed headers
+    try:
+        response = await handler(request)
+        for k, v in _SECURITY_HEADERS.items():
+            response.headers[k] = v
+        return response
+    except web.HTTPException as http_ex:
+        for k, v in _SECURITY_HEADERS.items():
+            http_ex.headers[k] = v
+        return http_ex
+    except Exception as exc:
+        logger.error("Web server unhandled error: %s", exc)
+        return web.Response(status=500, text="", headers=_SECURITY_HEADERS)
+
+
+async def handle_ping(request: web.Request):
+    return web.Response(text="OK", content_type="text/plain", headers=_SECURITY_HEADERS)
+
+
+async def handle_catch_all(request: web.Request):
+    """Silent blank 404 for any unknown path to reveal zero reconnaissance data."""
+    return web.Response(status=404, text="", content_type="text/plain", headers=_SECURITY_HEADERS)
 
 
 async def keep_alive_task():
@@ -91,14 +176,19 @@ async def memory_cleanup_task():
 
 
 async def start_web_server():
-    app = web.Application()
+    app = web.Application(
+        middlewares=[security_firewall_middleware],
+        client_max_size=1024  # Drop any HTTP body > 1KB before parsing to prevent memory exhaustion DoS
+    )
     app.router.add_get('/', handle_ping)
+    app.router.add_route('*', '/{tail:.*}', handle_catch_all)
+
     runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.environ.get("PORT", 8080))
     site = web.TCPSite(runner, '0.0.0.0', port)
     await site.start()
-    logger.info("Web server started on 0.0.0.0:%d (health check endpoint ready)", port)
+    logger.info("Web server started on 0.0.0.0:%d (armored with active WAF firewall)", port)
 
 
 async def main():
