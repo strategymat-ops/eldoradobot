@@ -7,8 +7,8 @@ from aiogram.filters import StateFilter, Command
 from bot import database as db
 from bot.config import ADMIN_IDS
 from bot.locales import get_text
-from bot.keyboards import profile_kb, wallet_saved_next_kb, admin_purchase_kb
-from bot.utils import format_dt, html_escape, is_erc20_wallet, is_evm_wallet, format_display_id
+from bot.keyboards import profile_kb, wallet_saved_next_kb, admin_purchase_kb, balance_kb, contracts_kb
+from bot.utils import format_dt, html_escape, is_erc20_wallet, is_evm_wallet, format_display_id, is_menu_command_or_button, dispatch_menu_action
 
 router = Router()
 
@@ -121,6 +121,11 @@ async def set_wallet_callback(callback: CallbackQuery, state: FSMContext):
 
 @router.message(ProfileStates.waiting_wallet, F.text)
 async def receive_wallet(message: Message, state: FSMContext):
+    # If user tapped a menu button while in wallet state, redirect
+    if is_menu_command_or_button(message.text):
+        if await dispatch_menu_action(message, state):
+            return
+
     user = await db.get_user(message.from_user.id)
     lang = user.get("language", "ru") if user else "ru"
     wallet = message.text.strip()
@@ -179,12 +184,15 @@ async def show_balance(message: Message, state: FSMContext | None = None):
         return
 
     lang = user.get("language", "ru")
+    wallet = user.get("wallet_address")
+    wallet_str = _wallet_label(user, lang)
     transactions = await db.get_user_transactions(user["id"], limit=10)
     text = get_text(
         lang, "balance_text",
         balance=user["balance"],
         earned=user["total_earned"],
         spent=user["total_spent"],
+        wallet=wallet_str,
     )
 
     if transactions:
@@ -196,7 +204,7 @@ async def show_balance(message: Message, state: FSMContext | None = None):
     else:
         text += get_text(lang, "no_transactions")
 
-    await message.answer(text, parse_mode="HTML")
+    await message.answer(text, reply_markup=balance_kb(lang), parse_mode="HTML")
 
 
 @router.message(Command("contracts"), StateFilter(any_state))
@@ -210,10 +218,15 @@ async def show_purchases(message: Message, state: FSMContext | None = None):
         return
 
     lang = user.get("language", "ru")
+    wallet_str = _wallet_label(user, lang)
     purchases = await db.get_user_purchases(user["id"])
 
     if not purchases:
-        await message.answer(get_text(lang, "contracts_empty"), parse_mode="HTML")
+        await message.answer(
+            get_text(lang, "contracts_empty", wallet=wallet_str),
+            reply_markup=contracts_kb(lang),
+            parse_mode="HTML"
+        )
         return
 
     status_map = {
@@ -221,7 +234,7 @@ async def show_purchases(message: Message, state: FSMContext | None = None):
         "en": {"pending": "⏳ Pending", "confirmed": "✅ Active", "rejected": "❌ Rejected", "expired": "⏰ Expired"},
         "es": {"pending": "⏳ En verificación", "confirmed": "✅ Activo", "rejected": "❌ Rechazado", "expired": "⏰ Expirado"},
     }
-    text = get_text(lang, "contracts_title")
+    text = get_text(lang, "contracts_title", wallet=wallet_str)
 
     for purchase in purchases:
         status = status_map.get(lang, status_map["ru"]).get(purchase["status"], purchase["status"])
@@ -238,4 +251,4 @@ async def show_purchases(message: Message, state: FSMContext | None = None):
             text += "⏱ Срок: ♾ Бессрочно\n"
         text += "\n"
 
-    await message.answer(text, parse_mode="HTML")
+    await message.answer(text, reply_markup=contracts_kb(lang), parse_mode="HTML")

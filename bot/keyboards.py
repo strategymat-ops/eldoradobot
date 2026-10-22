@@ -96,11 +96,59 @@ def profile_kb(lang: str = "ru") -> InlineKeyboardMarkup:
     ])
 
 
+def balance_kb(lang: str = "ru") -> InlineKeyboardMarkup:
+    """Keyboard for balance overview: invite friends, tariffs, wallet."""
+    ref_btn = {
+        "ru": "🤝 Пригласить друзей и заработать (+10%)",
+        "en": "🤝 Invite Friends & Earn (+10%)",
+        "es": "🤝 Invitar Amigos y Ganar (+10%)",
+    }.get(lang, "🤝 Пригласить друзей (+10%)")
+    wallet_btn = {
+        "ru": "💳 Изменить кошелек выплат",
+        "en": "💳 Change Payout Wallet",
+        "es": "💳 Cambiar Billetera de Cobro",
+    }.get(lang, "💳 Изменить кошелек выплат")
+    tariffs_btn = {
+        "ru": "🖥 Тарифы (активировать)",
+        "en": "🖥 Tariffs (activate)",
+        "es": "🖥 Planes (activar)",
+    }.get(lang, "🖥 Тарифы")
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=ref_btn, callback_data="menu:referral")],
+        [InlineKeyboardButton(text=tariffs_btn, callback_data="packages_list")],
+        [InlineKeyboardButton(text=wallet_btn, callback_data="profile:set_wallet")],
+    ])
+
+
+def contracts_kb(lang: str = "ru") -> InlineKeyboardMarkup:
+    """Keyboard for active contracts overview: invite friends, wallet, tariffs."""
+    ref_btn = {
+        "ru": "🤝 Пригласить друзей и заработать (+10%)",
+        "en": "🤝 Invite Friends & Earn (+10%)",
+        "es": "🤝 Invitar Amigos y Ganar (+10%)",
+    }.get(lang, "🤝 Пригласить друзей (+10%)")
+    wallet_btn = {
+        "ru": "💳 Указать / изменить кошелек",
+        "en": "💳 Set / Change Payout Wallet",
+        "es": "💳 Configurar Billetera de Cobro",
+    }.get(lang, "💳 Кошелек выплат")
+    tariffs_btn = {
+        "ru": "🖥 Открыть тарифы",
+        "en": "🖥 Open Tariffs",
+        "es": "🖥 Abrir Planes",
+    }.get(lang, "🖥 Тарифы")
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=ref_btn, callback_data="menu:referral")],
+        [InlineKeyboardButton(text=wallet_btn, callback_data="profile:set_wallet")],
+        [InlineKeyboardButton(text=tariffs_btn, callback_data="packages_list")],
+    ])
+
+
 # ===========================================
 # PACKAGES
 # ===========================================
 
-def packages_list_kb(packages: list[dict]) -> InlineKeyboardMarkup:
+def packages_list_kb(packages: list[dict], lang: str = "ru") -> InlineKeyboardMarkup:
     buttons = []
     for pkg in packages:
         buttons.append([
@@ -109,6 +157,12 @@ def packages_list_kb(packages: list[dict]) -> InlineKeyboardMarkup:
                 callback_data=f"pkg:{pkg['id']}"
             )
         ])
+    ref_btn_text = {
+        "ru": "🤝 Пригласить друзей и заработать (+10%)",
+        "en": "🤝 Invite Friends & Earn (+10%)",
+        "es": "🤝 Invitar Amigos y Ganar (+10%)",
+    }.get(lang, "🤝 Пригласить друзей и заработать (+10%)")
+    buttons.append([InlineKeyboardButton(text=ref_btn_text, callback_data="menu:referral")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 

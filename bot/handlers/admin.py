@@ -725,16 +725,45 @@ async def admin_pending(callback: CallbackQuery):
 async def admin_accrue_rewards(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
         return
+    await callback.answer("⏳ Выполняется начисление...", show_alert=False)
     result = await db.accrue_daily_rewards()
+    notifications = result.get("user_notifications", [])
+    sent_count = 0
+
+    for user_notif in notifications:
+        try:
+            lang = user_notif.get("language") or "ru"
+            wallet_raw = user_notif.get("wallet_address") or ""
+            wallet_display = f"<code>{html_escape(wallet_raw)}</code> ✅" if wallet_raw else "⚠️ <i>Не привязан</i>"
+            pkgs_str = "\n".join(user_notif.get("packages", []))
+            
+            notif_text = get_text(
+                lang, "daily_reward_notif",
+                name=html_escape(user_notif.get("full_name") or "Инвестор"),
+                amount=user_notif.get("amount", 0.0),
+                wallet=wallet_display,
+                packages=pkgs_str
+            )
+            await callback.bot.send_message(
+                user_notif["telegram_id"],
+                notif_text,
+                parse_mode="HTML"
+            )
+            sent_count += 1
+            await asyncio.sleep(0.04)  # Prevent Telegram broadcast limit
+        except Exception as e:
+            logger.warning("Failed to send daily reward notif to %s: %s", user_notif.get("telegram_id"), e)
+
     await callback.message.answer(
         "🏮 <b>Daily rewards начислены</b>\n\n"
         f"Контрактов обработано: <b>{result['items']}</b>\n"
-        f"Всего начислено: <b>{result['total']:.2f} USDT</b>\n\n"
+        f"Всего начислено: <b>{result['total']:.2f} USDT</b>\n"
+        f"Уведомлений отправлено инвесторам: <b>{sent_count}</b> 📩\n\n"
         "Повторный запуск за тот же день не задвоит начисления.",
         reply_markup=admin_panel_kb(),
         parse_mode="HTML"
     )
-    await callback.answer("Начисления обновлены")
+    await callback.answer("Начисления и уведомления отправлены!")
 
 @router.callback_query(F.data == "admin:export_csv")
 async def admin_export_csv(callback: CallbackQuery):

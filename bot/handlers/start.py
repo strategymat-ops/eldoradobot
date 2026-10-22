@@ -12,6 +12,7 @@ from bot.config import ADMIN_IDS
 from bot.keyboards import main_menu_kb, admin_menu_kb, lang_kb, packages_list_kb
 from bot.locales import get_text
 from bot.utils import html_escape, format_display_id
+from bot.handlers.profile import _wallet_label
 
 router = Router()
 
@@ -35,9 +36,10 @@ async def cmd_start(message: Message, state: FSMContext):
 
     if user:
         lang = user.get("language", "ru")
+        wallet_str = _wallet_label(user, lang)
         kb = admin_menu_kb(lang) if telegram_id in ADMIN_IDS else main_menu_kb(lang)
         await message.answer(
-            get_text(lang, "welcome_back", name=html_escape(full_name)),
+            get_text(lang, "welcome_back", name=html_escape(full_name), wallet=wallet_str),
             reply_markup=kb,
             parse_mode="HTML"
         )
@@ -100,18 +102,14 @@ async def menu_navigation(callback: CallbackQuery):
 
     if action == "miners":
         # Show packages (miners)
-        packages = await db.get_packages()
-        if packages:
-            text = get_text(lang, "miners_title")
-            await callback.message.answer(text, reply_markup=packages_list_kb(packages), parse_mode="HTML")
-        else:
-            await callback.message.answer("😔", parse_mode="HTML")
+        from bot.handlers.packages import show_packages
+        await show_packages(callback, None)
     elif action == "profile":
         from bot.handlers.profile import show_profile as profile_handler
         await profile_handler(callback.message)
     elif action == "referral":
         from bot.handlers.referral import show_referral_program
-        await show_referral_program(callback.message)
+        await show_referral_program(callback)
     elif action == "contracts":
         from bot.handlers.profile import show_purchases as contracts_handler
         await contracts_handler(callback.message)
@@ -174,6 +172,11 @@ async def cmd_help(message: Message, state: FSMContext):
 async def back_to_main_menu(callback: CallbackQuery):
     user = await db.get_user(callback.from_user.id)
     lang = user.get("language", "ru") if user else "ru"
+    wallet_str = _wallet_label(user, lang) if user else ""
     kb = admin_menu_kb(lang) if callback.from_user.id in ADMIN_IDS else main_menu_kb(lang)
-    await callback.message.answer(get_text(lang, "welcome_back", name=html_escape(callback.from_user.full_name)), reply_markup=kb)
+    await callback.message.answer(
+        get_text(lang, "welcome_back", name=html_escape(callback.from_user.full_name), wallet=wallet_str),
+        reply_markup=kb,
+        parse_mode="HTML"
+    )
     await callback.answer()

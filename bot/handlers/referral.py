@@ -6,7 +6,7 @@ from aiogram.filters import StateFilter, Command
 from bot import database as db
 from bot.keyboards import referral_kb
 from bot.locales import get_text
-from bot.utils import format_dt, html_escape, format_display_id
+from bot.utils import format_dt, html_escape, format_display_id, is_menu_command_or_button, dispatch_menu_action
 
 router = Router()
 
@@ -31,15 +31,24 @@ class CalcStates(StatesGroup):
     ))),
     StateFilter(any_state)
 )
-async def show_referral_program(message: Message, state: FSMContext | None = None):
+@router.callback_query(F.data.in_(["menu:referral", "referral", "ref_main", "open_referral"]))
+async def show_referral_program(event: Message | CallbackQuery, state: FSMContext | None = None):
     if state:
         await state.clear()
-    user = await db.get_user(message.from_user.id)
+
+    is_cb = isinstance(event, CallbackQuery)
+    user_id = event.from_user.id
+    message = event.message if is_cb else event
+
+    user = await db.get_user(user_id)
     if not user:
-        await message.answer("❌ Профиль не найден. Нажмите /start")
+        if is_cb:
+            await event.answer("❌ Профиль не найден. Нажмите /start", show_alert=True)
+        else:
+            await message.answer("❌ Профиль не найден. Нажмите /start")
         return
 
-    bot_info = await message.bot.get_me()
+    bot_info = await event.bot.get_me()
     ref_link = f"https://t.me/{bot_info.username}?start=ref_{user['referral_code']}"
     settings = await db.get_referral_settings()
     stats = await db.get_referral_stats(user["id"])
@@ -49,6 +58,12 @@ async def show_referral_program(message: Message, state: FSMContext | None = Non
     total_invested = float(stats.get("total_referral_invested") or 0)
     total_bonus = float(stats.get("total_bonus_earned") or 0)
     ref_count = int(stats.get("referral_count") or 0)
+    wallet_raw = user.get("wallet_address") or ""
+    wallet_str = f"<code>{html_escape(wallet_raw)}</code> ✅" if wallet_raw else {
+        "ru": "⚠️ <i>Не привязан (раздел «💳 Кошелек выплат»)</i>",
+        "en": "⚠️ <i>Not linked (see «💳 Payout Wallet»)</i>",
+        "es": "⚠️ <i>No vinculada (ver «💳 Billetera de Cobro»)</i>",
+    }.get(lang, "⚠️ <i>Не привязан</i>")
 
     # Build rich referral text with stats
     if lang == "en":
@@ -64,6 +79,7 @@ async def show_referral_program(message: Message, state: FSMContext | None = Non
             f"├─ 👥 Partners invited: <b>{ref_count}</b>\n"
             f"├─ 💰 Total invested by partners: <b>{total_invested:.2f} USDT</b>\n"
             f"├─ 🎁 Your referral bonuses earned: <b>{total_bonus:.2f} USDT</b>\n"
+            f"├─ 💳 <b>Payout Wallet:</b> {wallet_str}\n"
             f"└─ 🎟 Your code: <code>{user['referral_code']}</code>\n\n"
             f"🔗 <b>Your referral link:</b>\n<code>{ref_link}</code>\n\n"
             f"<i>💡 Use the calculator below to estimate your income from referrals.</i>"
@@ -81,6 +97,7 @@ async def show_referral_program(message: Message, state: FSMContext | None = Non
             f"├─ 👥 Socios invitados: <b>{ref_count}</b>\n"
             f"├─ 💰 Total invertido por socios: <b>{total_invested:.2f} USDT</b>\n"
             f"├─ 🎁 Bonos de referido ganados: <b>{total_bonus:.2f} USDT</b>\n"
+            f"├─ 💳 <b>Billetera de Cobro:</b> {wallet_str}\n"
             f"└─ 🎟 Tu código: <code>{user['referral_code']}</code>\n\n"
             f"🔗 <b>Tu enlace personal:</b>\n<code>{ref_link}</code>\n\n"
             f"<i>💡 Usa la calculadora para estimar tus ingresos por referidos.</i>"
@@ -98,16 +115,25 @@ async def show_referral_program(message: Message, state: FSMContext | None = Non
             f"├─ 👥 Приглашено партнёров: <b>{ref_count}</b>\n"
             f"├─ 💰 Сумма инвестиций партнёров: <b>{total_invested:.2f} USDT</b>\n"
             f"├─ 🎁 Заработано реферальных бонусов: <b>{total_bonus:.2f} USDT</b>\n"
+            f"├─ 💳 <b>Кошелёк автовыплат:</b> {wallet_str}\n"
             f"└─ 🎟 Ваш код: <code>{user['referral_code']}</code>\n\n"
             f"🔗 <b>Ваша реферальная ссылка:</b>\n<code>{ref_link}</code>\n\n"
             f"<i>💡 Воспользуйтесь калькулятором, чтобы рассчитать доход от рефералов.</i>"
         )
 
-    await message.answer(
-        text,
-        reply_markup=referral_kb(bot_info.username, user["referral_code"], lang),
-        parse_mode="HTML"
-    )
+    if is_cb:
+        await message.edit_text(
+            text,
+            reply_markup=referral_kb(bot_info.username, user["referral_code"], lang),
+            parse_mode="HTML"
+        )
+        await event.answer()
+    else:
+        await message.answer(
+            text,
+            reply_markup=referral_kb(bot_info.username, user["referral_code"], lang),
+            parse_mode="HTML"
+        )
 
 
 # ─── My referrals list ───────────────────────────────────────────────────────
@@ -210,6 +236,10 @@ async def ref_calculator_prompt(callback: CallbackQuery, state: FSMContext):
 
 @router.message(CalcStates.waiting_amount)
 async def ref_calculator_result(message: Message, state: FSMContext):
+    if message.text and is_menu_command_or_button(message.text):
+        if await dispatch_menu_action(message, state):
+            return
+
     data = await state.get_data()
     lang = data.get("lang", "ru")
 

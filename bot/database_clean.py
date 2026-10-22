@@ -840,7 +840,7 @@ async def confirm_purchase(purchase_id: int, duration_days: int = 0, daily_perce
                    confirmed_at = CURRENT_TIMESTAMP,
                    expires_at = NULL,
                    daily_percent = $1,
-                   accrued_until = CURRENT_DATE
+                   accrued_until = CURRENT_DATE - INTERVAL '1 day'
                WHERE id = $2""",
             daily_percent, purchase_id
         )
@@ -911,9 +911,12 @@ async def accrue_daily_rewards() -> dict:
                 SELECT p.id, p.user_id, p.amount, p.daily_percent, p.accrued_until,
                        p.confirmed_at,
                        CURRENT_DATE AS accrue_to,
-                       pkg.name AS package_name
+                       pkg.name AS package_name,
+                       pkg.emoji AS package_emoji,
+                       u.telegram_id, u.full_name, u.language, u.wallet_address
                 FROM purchases p
                 JOIN packages pkg ON p.package_id = pkg.id
+                JOIN users u ON p.user_id = u.id
                 WHERE p.status = 'confirmed'
                   AND (p.expires_at IS NULL OR p.expires_at::date >= CURRENT_DATE)
                   AND (p.accrued_until IS NULL OR p.accrued_until < CURRENT_DATE)
@@ -921,13 +924,14 @@ async def accrue_daily_rewards() -> dict:
             """)
 
             if not rows:
-                return {"items": 0, "total": 0.0}
+                return {"items": 0, "total": 0.0, "user_notifications": []}
 
             total = 0.0
             count = 0
             purchase_updates = []
             user_accruals = {}
             tx_inserts = []
+            notifications_map = {}
 
             for row in rows:
                 from_date = row["accrued_until"]
@@ -951,6 +955,23 @@ async def accrue_daily_rewards() -> dict:
                 total += amount
                 count += 1
 
+                # Group rewards per user for Telegram notifications
+                uid = row["user_id"]
+                if uid not in notifications_map:
+                    notifications_map[uid] = {
+                        "telegram_id": row["telegram_id"],
+                        "full_name": row["full_name"],
+                        "language": row["language"] or "ru",
+                        "wallet_address": row["wallet_address"] or "",
+                        "amount": 0.0,
+                        "packages": []
+                    }
+                notifications_map[uid]["amount"] += amount
+                emoji = row.get("package_emoji") or "📦"
+                notifications_map[uid]["packages"].append(
+                    f"• {emoji} <b>{row['package_name']}</b> (+{amount:.2f} USDT)"
+                )
+
             if purchase_updates:
                 await db.executemany(
                     """UPDATE purchases
@@ -971,7 +992,11 @@ async def accrue_daily_rewards() -> dict:
                     tx_inserts
                 )
 
-            return {"items": count, "total": total}
+            return {
+                "items": count,
+                "total": total,
+                "user_notifications": list(notifications_map.values())
+            }
 
 # ═══════════════════════════════════════════
 # PAYOUT OPERATIONS

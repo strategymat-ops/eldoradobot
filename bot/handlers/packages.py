@@ -18,7 +18,7 @@ from bot.keyboards import (
 )
 from bot.locales import get_text
 from bot.services.qrcode_tools import make_qr_png
-from bot.utils import html_escape, is_erc20_wallet, is_evm_wallet, get_explorer_tx_url, format_progress_bar, format_display_id
+from bot.utils import html_escape, is_erc20_wallet, is_evm_wallet, get_explorer_tx_url, format_progress_bar, format_display_id, is_menu_command_or_button, dispatch_menu_action
 
 router = Router()
 
@@ -29,26 +29,41 @@ class PaymentStates(StatesGroup):
 
 @router.message(Command("tariffs", "plans", "miners"), StateFilter(any_state))
 @router.message(F.text.in_([get_text("ru", "btn_miners"), get_text("en", "btn_miners"), get_text("es", "btn_miners")]), StateFilter(any_state))
-async def show_packages(message: Message, state: FSMContext):
-    await state.clear()
-    user = await db.get_user(message.from_user.id)
+async def show_packages(event: Message | CallbackQuery, state: FSMContext | None = None):
+    if state:
+        await state.clear()
+    telegram_id = event.from_user.id
+    target_msg = event.message if isinstance(event, CallbackQuery) else event
+    user = await db.get_user(telegram_id)
     lang = user.get("language", "ru") if user else "ru"
     
     packages = await db.get_packages()
     if not packages:
-        await message.answer("😔")
+        await target_msg.answer("😔")
+        if isinstance(event, CallbackQuery):
+            await event.answer()
         return
 
-    msg = await message.answer("🔄 <code>[━━        ] 20%</code>\nConnecting to nodes...", parse_mode="HTML")
-    await asyncio.sleep(0.3)
-    await msg.edit_text("🔄 <code>[━━━━━     ] 50%</code>\nFetching hash rates...", parse_mode="HTML")
-    await asyncio.sleep(0.3)
-    await msg.edit_text("🔄 <code>[━━━━━━━━━━] 100%</code>\nSynchronized.", parse_mode="HTML")
-    await asyncio.sleep(0.3)
-    
-    text = get_text(lang, "miners_title")
-    await msg.delete()
-    await message.answer(text, reply_markup=packages_list_kb(packages), parse_mode="HTML")
+    wallet = user.get("wallet_address") if user else None
+    if wallet:
+        wallet_str = f"<code>{wallet}</code> ✅"
+    else:
+        wallet_str = {
+            "ru": "⚠️ <i>Не привязан (нажмите «💳 Кошелек выплат» для привязки)</i>",
+            "en": "⚠️ <i>Not linked (click «💳 Payout Wallet» to link)</i>",
+            "es": "⚠️ <i>No vinculada (haz clic en «💳 Billetera de Cobro»)</i>",
+        }.get(lang, "⚠️ <i>Не привязан</i>")
+
+    payout_label = {
+        "ru": "Кошелек для ежедневных выплат",
+        "en": "Daily Payout Wallet",
+        "es": "Billetera de Cobro Diario",
+    }.get(lang, "Кошелек выплат")
+
+    text = f"{get_text(lang, 'miners_title')}\n\n💳 <b>{payout_label}:</b> {wallet_str}"
+    await target_msg.answer(text, reply_markup=packages_list_kb(packages, lang), parse_mode="HTML")
+    if isinstance(event, CallbackQuery):
+        await event.answer()
 
 
 @router.callback_query(F.data == "packages_list")
@@ -61,8 +76,27 @@ async def show_packages_callback(callback: CallbackQuery):
         await callback.answer("😔", show_alert=True)
         return
 
-    text = get_text(lang, "miners_title")
-    await callback.message.edit_text(text, reply_markup=packages_list_kb(packages), parse_mode="HTML")
+    wallet = user.get("wallet_address") if user else None
+    if wallet:
+        wallet_str = f"<code>{wallet}</code> ✅"
+    else:
+        wallet_str = {
+            "ru": "⚠️ <i>Не привязан (нажмите «💳 Кошелек выплат» для привязки)</i>",
+            "en": "⚠️ <i>Not linked (click «💳 Payout Wallet» to link)</i>",
+            "es": "⚠️ <i>No vinculada (haz clic en «💳 Billetera de Cobro»)</i>",
+        }.get(lang, "⚠️ <i>Не привязан</i>")
+
+    payout_label = {
+        "ru": "Кошелек для ежедневных выплат",
+        "en": "Daily Payout Wallet",
+        "es": "Billetera de Cobro Diario",
+    }.get(lang, "Кошелек выплат")
+
+    text = f"{get_text(lang, 'miners_title')}\n\n💳 <b>{payout_label}:</b> {wallet_str}"
+    try:
+        await callback.message.edit_text(text, reply_markup=packages_list_kb(packages, lang), parse_mode="HTML")
+    except Exception:
+        await callback.message.answer(text, reply_markup=packages_list_kb(packages, lang), parse_mode="HTML")
     await callback.answer()
 
 
@@ -496,6 +530,11 @@ async def receive_payment_proof_doc(message: Message, state: FSMContext):
 
 @router.message(PaymentStates.waiting_proof, F.text)
 async def receive_payment_proof_text(message: Message, state: FSMContext):
+    # If user tapped a menu button while in payment proof state, redirect
+    if is_menu_command_or_button(message.text):
+        if await dispatch_menu_action(message, state):
+            return
+
     data = await state.get_data()
     purchase_id = data.get("purchase_id")
     lang = data.get("lang", "ru")

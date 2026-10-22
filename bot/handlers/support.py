@@ -16,7 +16,7 @@ from bot.keyboards import (
     admin_menu_kb,
 )
 from bot.locales import get_text
-from bot.utils import html_escape, format_display_id
+from bot.utils import html_escape, format_display_id, is_menu_command_or_button, dispatch_menu_action
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -82,6 +82,11 @@ async def process_user_ticket_message(message: Message, state: FSMContext):
         kb = admin_menu_kb(lang) if message.from_user.id in ADMIN_IDS else main_menu_kb(lang)
         await message.answer("❌ Обращение в поддержку отменено.", reply_markup=kb)
         return
+
+    # If user tapped a menu button while in support state, redirect
+    if message.text and is_menu_command_or_button(message.text):
+        if await dispatch_menu_action(message, state):
+            return
 
     data = await state.get_data()
     lang = data.get("lang", "ru")

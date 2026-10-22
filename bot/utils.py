@@ -86,3 +86,76 @@ def format_display_id(raw_id: int | None, offset: int = 14250) -> int:
         return int(raw_id) + offset
     return int(raw_id)
 
+
+def is_menu_command_or_button(text: str) -> bool:
+    """Detect if incoming text is a menu button click or command, so FSM states don't swallow it."""
+    if not text:
+        return False
+    t = text.strip()
+    if t.startswith("/"):
+        return True
+    lower = t.lower()
+    keywords = (
+        "тариф", "план", "plans", "tariffs", "miners",
+        "кошелек", "кошелёк", "wallet", "billetera",
+        "пригласить", "заработать", "invite", "earn", "invitar", "ganar",
+        "партнер", "партнёр", "реферал", "referral", "afiliado",
+        "профиль", "кабинет", "profile", "dashboard",
+        "контракт", "contracts", "contratos",
+        "баланс", "balance", "saldo",
+        "справка", "faq", "help", "ayuda",
+        "поддержк", "support", "soporte",
+        "язык", "language", "idioma",
+        "управление", "admin", "перезапуск", "restart", "отмена", "cancel"
+    )
+    return any(k in lower for k in keywords)
+
+
+async def dispatch_menu_action(message, state=None) -> bool:
+    """If user clicked a menu button while inside an FSM state, clear state and dispatch to handler."""
+    if state:
+        await state.clear()
+    t = (message.text or "").strip().lower()
+
+    if any(k in t for k in ["пригласить", "заработать", "invite", "earn", "invitar", "ganar", "партнер", "партнёр", "реферал", "referral", "afiliado"]):
+        from bot.handlers.referral import show_referral_program
+        await show_referral_program(message, state)
+        return True
+    elif any(k in t for k in ["тариф", "план", "plans", "tariffs", "miners"]):
+        from bot.handlers.packages import show_packages
+        await show_packages(message, state)
+        return True
+    elif any(k in t for k in ["профиль", "кабинет", "profile", "dashboard"]):
+        from bot.handlers.profile import show_profile
+        await show_profile(message, state)
+        return True
+    elif any(k in t for k in ["контракт", "contracts", "contratos"]):
+        from bot.handlers.profile import show_purchases
+        await show_purchases(message, state)
+        return True
+    elif any(k in t for k in ["баланс", "balance", "saldo"]):
+        from bot.handlers.profile import show_balance
+        await show_balance(message, state)
+        return True
+    elif any(k in t for k in ["кошелек", "кошелёк", "wallet", "billetera"]):
+        from bot.handlers.profile import set_wallet_message
+        await set_wallet_message(message, state)
+        return True
+    elif any(k in t for k in ["поддержк", "support", "soporte"]):
+        from bot.handlers.support import cmd_support
+        await cmd_support(message, state)
+        return True
+    elif any(k in t for k in ["справка", "faq", "help", "ayuda"]):
+        from bot.handlers.start import cmd_help
+        await cmd_help(message, state)
+        return True
+    elif any(k in t for k in ["язык", "language", "idioma"]):
+        from bot.handlers.start import cmd_lang
+        await cmd_lang(message, state)
+        return True
+    elif any(k in t for k in ["/start", "перезапуск", "restart"]):
+        from bot.handlers.start import cmd_start
+        await cmd_start(message, state)
+        return True
+    return False
+

@@ -142,10 +142,12 @@ async def keep_alive_task():
                 logger.warning("Keep-alive ping warning: %s", e)
 
 
-async def daily_rewards_task():
+async def daily_rewards_task(bot: Bot | None = None):
     """Accrue daily 15% dividend credits across all active contracts in optimized bulk batches.
     Runs every 30 minutes; database guards ensure each contract is credited only once per calendar day.
     """
+    from bot.locales import get_text
+    from bot.utils import html_escape
     await asyncio.sleep(10)
     while True:
         try:
@@ -156,6 +158,24 @@ async def daily_rewards_task():
                     result["items"],
                     result["total"],
                 )
+                if bot:
+                    for user_notif in result.get("user_notifications", []):
+                        try:
+                            lang = user_notif.get("language") or "ru"
+                            wallet_raw = user_notif.get("wallet_address") or ""
+                            wallet_display = f"<code>{html_escape(wallet_raw)}</code> ✅" if wallet_raw else "⚠️ <i>Не привязан</i>"
+                            pkgs_str = "\n".join(user_notif.get("packages", []))
+                            notif_text = get_text(
+                                lang, "daily_reward_notif",
+                                name=html_escape(user_notif.get("full_name") or "Инвестор"),
+                                amount=user_notif.get("amount", 0.0),
+                                wallet=wallet_display,
+                                packages=pkgs_str
+                            )
+                            await bot.send_message(user_notif["telegram_id"], notif_text, parse_mode="HTML")
+                            await asyncio.sleep(0.04)
+                        except Exception as e:
+                            logger.warning("Auto daily reward notif failed for %s: %s", user_notif.get("telegram_id"), e)
         except Exception as e:
             logger.exception("Daily rewards task failed: %s", e)
         await asyncio.sleep(1800)  # Check every 30 minutes
@@ -223,14 +243,14 @@ async def main():
         while True:
             await asyncio.sleep(3600)
 
-    # 4. Start background maintenance tasks
-    asyncio.create_task(keep_alive_task())
-    asyncio.create_task(daily_rewards_task())
-    asyncio.create_task(memory_cleanup_task())
-
-    # 5. Create bot and dispatcher
+    # 4. Create bot and dispatcher
     bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=None))
     dp = Dispatcher(storage=MemoryStorage())
+
+    # 5. Start background maintenance tasks
+    asyncio.create_task(keep_alive_task())
+    asyncio.create_task(daily_rewards_task(bot))
+    asyncio.create_task(memory_cleanup_task())
 
     # Register routers
     dp.include_router(start.router)
