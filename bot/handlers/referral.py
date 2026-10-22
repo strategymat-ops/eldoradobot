@@ -2,7 +2,7 @@ from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup, any_state
-from aiogram.filters import StateFilter
+from aiogram.filters import StateFilter, Command
 from bot import database as db
 from bot.keyboards import referral_kb
 from bot.locales import get_text
@@ -19,7 +19,18 @@ class CalcStates(StatesGroup):
 
 # ─── Main referral page ─────────────────────────────────────────────────────
 
-@router.message(F.text.in_([get_text("ru", "btn_referral"), get_text("en", "btn_referral"), get_text("es", "btn_referral")]), StateFilter(any_state))
+@router.message(Command("referral", "ref", "invite"), StateFilter(any_state))
+@router.message(
+    F.text.in_([
+        get_text("ru", "btn_referral"), get_text("en", "btn_referral"), get_text("es", "btn_referral"),
+        "🔗 Партнёрская программа", "🔗 Affiliate Program", "🔗 Programa de Afiliados",
+        "🤝 Пригласить и заработать", "🤝 Invite & Earn", "🤝 Invitar y Ganar",
+    ]) | F.text.func(lambda t: bool(t and any(
+        kw in t.lower()
+        for kw in ["пригласить", "партнёр", "партнер", "referral", "affiliate", "afiliados", "invitar"]
+    ))),
+    StateFilter(any_state)
+)
 async def show_referral_program(message: Message, state: FSMContext | None = None):
     if state:
         await state.clear()
@@ -94,7 +105,7 @@ async def show_referral_program(message: Message, state: FSMContext | None = Non
 
     await message.answer(
         text,
-        reply_markup=referral_kb(bot_info.username, user["referral_code"]),
+        reply_markup=referral_kb(bot_info.username, user["referral_code"], lang),
         parse_mode="HTML"
     )
 
@@ -323,7 +334,7 @@ async def back_to_referral(callback: CallbackQuery, state: FSMContext):
 
     await callback.message.edit_text(
         text,
-        reply_markup=referral_kb(bot_info.username, user["referral_code"]),
+        reply_markup=referral_kb(bot_info.username, user["referral_code"], lang),
         parse_mode="HTML"
     )
     await callback.answer()

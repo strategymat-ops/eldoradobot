@@ -4,7 +4,7 @@ from aiogram.types.input_file import BufferedInputFile
 import asyncio
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup, any_state
-from aiogram.filters import StateFilter
+from aiogram.filters import StateFilter, Command
 
 from bot import database as db
 from bot.config import ADMIN_IDS, ERC20_USDT_WALLET, BEP20_USDT_WALLET
@@ -27,6 +27,7 @@ class PaymentStates(StatesGroup):
     waiting_proof = State()
 
 
+@router.message(Command("tariffs", "plans", "miners"), StateFilter(any_state))
 @router.message(F.text.in_([get_text("ru", "btn_miners"), get_text("en", "btn_miners"), get_text("es", "btn_miners")]), StateFilter(any_state))
 async def show_packages(message: Message, state: FSMContext):
     await state.clear()

@@ -2,7 +2,7 @@ from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup, any_state
-from aiogram.filters import StateFilter
+from aiogram.filters import StateFilter, Command
 
 from bot import database as db
 from bot.config import ADMIN_IDS
@@ -55,6 +55,7 @@ def _active_packages_text(active_packages: list[dict], lang: str) -> str:
 
 
 
+@router.message(Command("profile", "dashboard", "cabinet"), StateFilter(any_state))
 @router.message(F.text.in_([get_text("ru", "btn_profile"), get_text("en", "btn_profile"), get_text("es", "btn_profile")]), StateFilter(any_state))
 async def show_profile(message: Message, state: FSMContext | None = None):
     if state:
@@ -94,6 +95,7 @@ async def show_profile(message: Message, state: FSMContext | None = None):
     await message.answer(text, reply_markup=profile_kb(lang), parse_mode="HTML")
 
 
+@router.message(Command("wallet"), StateFilter(any_state))
 @router.message(F.text.in_([get_text("ru", "btn_wallet"), get_text("en", "btn_wallet"), get_text("es", "btn_wallet")]), StateFilter(any_state))
 async def set_wallet_message(message: Message, state: FSMContext):
     await state.clear()
@@ -166,6 +168,7 @@ async def receive_wallet(message: Message, state: FSMContext):
                     pass
 
 
+@router.message(Command("balance"), StateFilter(any_state))
 @router.message(F.text.in_([get_text("ru", "btn_balance"), get_text("en", "btn_balance"), get_text("es", "btn_balance")]), StateFilter(any_state))
 async def show_balance(message: Message, state: FSMContext | None = None):
     if state:
@@ -196,6 +199,7 @@ async def show_balance(message: Message, state: FSMContext | None = None):
     await message.answer(text, parse_mode="HTML")
 
 
+@router.message(Command("contracts"), StateFilter(any_state))
 @router.message(F.text.in_([get_text("ru", "btn_contracts"), get_text("en", "btn_contracts"), get_text("es", "btn_contracts")]), StateFilter(any_state))
 async def show_purchases(message: Message, state: FSMContext | None = None):
     if state:

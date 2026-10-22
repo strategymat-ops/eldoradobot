@@ -18,18 +18,18 @@ def main_menu_kb(lang: str = "ru") -> ReplyKeyboardMarkup:
                 KeyboardButton(text=get_text(lang, "btn_wallet")),
             ],
             [
+                KeyboardButton(text=get_text(lang, "btn_referral")),
+            ],
+            [
                 KeyboardButton(text=get_text(lang, "btn_profile")),
                 KeyboardButton(text=get_text(lang, "btn_contracts")),
             ],
             [
                 KeyboardButton(text=get_text(lang, "btn_balance")),
-                KeyboardButton(text=get_text(lang, "btn_referral")),
-            ],
-            [
-                KeyboardButton(text=get_text(lang, "btn_support")),
                 KeyboardButton(text=get_text(lang, "btn_help")),
             ],
             [
+                KeyboardButton(text=get_text(lang, "btn_support")),
                 KeyboardButton(text=get_text(lang, "btn_lang")),
             ],
         ],
@@ -47,19 +47,21 @@ def admin_menu_kb(lang: str = "ru") -> ReplyKeyboardMarkup:
                 KeyboardButton(text=get_text(lang, "btn_wallet")),
             ],
             [
+                KeyboardButton(text=get_text(lang, "btn_referral")),
+            ],
+            [
                 KeyboardButton(text=get_text(lang, "btn_profile")),
                 KeyboardButton(text=get_text(lang, "btn_contracts")),
             ],
             [
                 KeyboardButton(text=get_text(lang, "btn_balance")),
-                KeyboardButton(text=get_text(lang, "btn_referral")),
-            ],
-            [
-                KeyboardButton(text=get_text(lang, "btn_support")),
                 KeyboardButton(text=get_text(lang, "btn_help")),
             ],
             [
+                KeyboardButton(text=get_text(lang, "btn_support")),
                 KeyboardButton(text=get_text(lang, "btn_lang")),
+            ],
+            [
                 KeyboardButton(text=get_text(lang, "btn_admin")),
             ],
         ],
@@ -76,15 +78,21 @@ def lang_kb() -> InlineKeyboardMarkup:
     ])
 
 def profile_kb(lang: str = "ru") -> InlineKeyboardMarkup:
-    """Keyboard for profile to set wallet address."""
+    """Keyboard for profile to set wallet address and invite partners."""
     set_wallet_btn = {
         "ru": "💳 Указать кошелек для выплат",
         "en": "💳 Set Payout Wallet",
         "es": "💳 Configurar Billetera de Cobro",
     }.get(lang, "💳 Указать кошелек для выплат")
+    ref_btn = {
+        "ru": "🤝 Пригласить друзей (+10%)",
+        "en": "🤝 Invite Friends (+10%)",
+        "es": "🤝 Invitar Amigos (+10%)",
+    }.get(lang, "🤝 Пригласить друзей (+10%)")
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=set_wallet_btn, callback_data="profile:set_wallet")],
         [InlineKeyboardButton(text=get_text(lang, "btn_miners"), callback_data="packages_list")],
+        [InlineKeyboardButton(text=ref_btn, callback_data="menu:referral")],
     ])
 
 
@@ -452,12 +460,39 @@ def user_ticket_reply_kb(ticket_id: int, lang: str = "ru") -> InlineKeyboardMark
 # REFERRAL
 # ===========================================
 
-def referral_kb(bot_username: str, referral_code: str) -> InlineKeyboardMarkup:
+def referral_kb(bot_username: str, referral_code: str, lang: str = "ru") -> InlineKeyboardMarkup:
+    import urllib.parse
     ref_link = f"https://t.me/{bot_username}?start=ref_{referral_code}"
+    share_texts = {
+        "ru": "🏰 El Dorado CryptoFarm — пассивный доход 15% ежедневно с автоматическими выплатами USDT! Присоединяйся по ссылке:",
+        "en": "🏰 El Dorado CryptoFarm — 15% daily passive income with automatic USDT payouts! Join via link:",
+        "es": "🏰 El Dorado CryptoFarm — ¡15% de beneficio diario con pagos automáticos en USDT! Únete mediante el enlace:",
+    }
+    share_text = share_texts.get(lang, share_texts["ru"])
+    share_url = f"https://t.me/share/url?url={urllib.parse.quote(ref_link)}&text={urllib.parse.quote(share_text)}"
+
+    share_btn = {
+        "ru": "🚀 Поделиться с друзьями",
+        "en": "🚀 Share with Friends",
+        "es": "🚀 Compartir con Amigos",
+    }.get(lang, "🚀 Поделиться с друзьями")
+
+    calc_btn = {
+        "ru": "🧮 Калькулятор дохода (+10%)",
+        "en": "🧮 Profit Calculator (+10%)",
+        "es": "🧮 Calculadora de Ganancias (+10%)",
+    }.get(lang, "🧮 Калькулятор дохода (+10%)")
+
+    my_refs_btn = {
+        "ru": "👥 Мои рефералы",
+        "en": "👥 My Referrals",
+        "es": "👥 Mis Referidos",
+    }.get(lang, "👥 Мои рефералы")
+
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🔗 Скопировать реферальную ссылку", url=ref_link)],
-        [InlineKeyboardButton(text="🧮 Калькулятор дохода", callback_data="ref_calculator")],
-        [InlineKeyboardButton(text="👥 Мои рефералы", callback_data="my_referrals")],
+        [InlineKeyboardButton(text=share_btn, url=share_url)],
+        [InlineKeyboardButton(text=calc_btn, callback_data="ref_calculator")],
+        [InlineKeyboardButton(text=my_refs_btn, callback_data="my_referrals")],
     ])
 
 

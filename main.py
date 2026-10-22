@@ -246,6 +246,21 @@ async def main():
         logger.error("Unhandled bot exception caught safely: %s", exception or getattr(event, "exception", None), exc_info=True)
         return True
 
+    # Configure Telegram native menu commands for intuitive user navigation
+    try:
+        from aiogram.types import BotCommand
+        await bot.set_my_commands([
+            BotCommand(command="start", description="🏰 Главное меню / Main Menu"),
+            BotCommand(command="tariffs", description="🖥 Тарифные планы / Plans"),
+            BotCommand(command="wallet", description="💳 Кошелёк выплат / Payout Wallet"),
+            BotCommand(command="referral", description="🤝 Пригласить и заработать (+10%)"),
+            BotCommand(command="profile", description="👤 Личный кабинет / Dashboard"),
+            BotCommand(command="help", description="ℹ️ Справка и FAQ / Help"),
+            BotCommand(command="support", description="💬 Поддержка 24/7 / Support"),
+        ])
+    except Exception as e:
+        logger.warning("Could not set bot commands: %s", e)
+
     logger.info("Bot polling started! All systems operational.")
     try:
         await dp.start_polling(

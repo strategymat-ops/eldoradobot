@@ -2,7 +2,7 @@ import hashlib
 import time
 
 from aiogram import Router, F
-from aiogram.filters import CommandStart, StateFilter
+from aiogram.filters import CommandStart, Command, StateFilter
 from aiogram.fsm.state import any_state
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -162,6 +162,7 @@ async def change_language(callback: CallbackQuery):
     )
     await callback.answer()
 
+@router.message(Command("help", "faq"), StateFilter(any_state))
 @router.message(F.text.in_([get_text("ru", "btn_help"), get_text("en", "btn_help"), get_text("es", "btn_help")]), StateFilter(any_state))
 async def cmd_help(message: Message, state: FSMContext):
     await state.clear()
