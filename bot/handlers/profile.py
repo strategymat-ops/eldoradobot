@@ -57,12 +57,18 @@ def _active_packages_text(active_packages: list[dict], lang: str) -> str:
 
 @router.message(Command("profile", "dashboard", "cabinet"), StateFilter(any_state))
 @router.message(F.text.in_([get_text("ru", "btn_profile"), get_text("en", "btn_profile"), get_text("es", "btn_profile")]), StateFilter(any_state))
-async def show_profile(message: Message, state: FSMContext | None = None):
+async def show_profile(event: Message | CallbackQuery, state: FSMContext | None = None):
     if state:
         await state.clear()
-    user = await db.get_user(message.from_user.id)
+    telegram_id = event.from_user.id
+    target_msg = event.message if isinstance(event, CallbackQuery) else event
+
+    user = await db.get_user(telegram_id)
     if not user:
-        await message.answer("❌ Профиль не найден. Нажмите /start")
+        if isinstance(event, CallbackQuery):
+            await event.answer("❌ Профиль не найден. Нажмите /start", show_alert=True)
+        else:
+            await target_msg.answer("❌ Профиль не найден. Нажмите /start")
         return
 
     lang = user.get("language", "ru")
@@ -92,7 +98,9 @@ async def show_profile(message: Message, state: FSMContext | None = None):
         wallet=_wallet_label(user, lang),
         packages=_active_packages_text(active_packages, lang),
     )
-    await message.answer(text, reply_markup=profile_kb(lang), parse_mode="HTML")
+    await target_msg.answer(text, reply_markup=profile_kb(lang), parse_mode="HTML")
+    if isinstance(event, CallbackQuery):
+        await event.answer()
 
 
 @router.message(Command("wallet"), StateFilter(any_state))
@@ -175,12 +183,18 @@ async def receive_wallet(message: Message, state: FSMContext):
 
 @router.message(Command("balance"), StateFilter(any_state))
 @router.message(F.text.in_([get_text("ru", "btn_balance"), get_text("en", "btn_balance"), get_text("es", "btn_balance")]), StateFilter(any_state))
-async def show_balance(message: Message, state: FSMContext | None = None):
+async def show_balance(event: Message | CallbackQuery, state: FSMContext | None = None):
     if state:
         await state.clear()
-    user = await db.get_user(message.from_user.id)
+    telegram_id = event.from_user.id
+    target_msg = event.message if isinstance(event, CallbackQuery) else event
+
+    user = await db.get_user(telegram_id)
     if not user:
-        await message.answer("❌ Профиль не найден. Нажмите /start")
+        if isinstance(event, CallbackQuery):
+            await event.answer("❌ Профиль не найден. Нажмите /start", show_alert=True)
+        else:
+            await target_msg.answer("❌ Профиль не найден. Нажмите /start")
         return
 
     lang = user.get("language", "ru")
@@ -204,17 +218,25 @@ async def show_balance(message: Message, state: FSMContext | None = None):
     else:
         text += get_text(lang, "no_transactions")
 
-    await message.answer(text, reply_markup=balance_kb(lang), parse_mode="HTML")
+    await target_msg.answer(text, reply_markup=balance_kb(lang), parse_mode="HTML")
+    if isinstance(event, CallbackQuery):
+        await event.answer()
 
 
 @router.message(Command("contracts"), StateFilter(any_state))
 @router.message(F.text.in_([get_text("ru", "btn_contracts"), get_text("en", "btn_contracts"), get_text("es", "btn_contracts")]), StateFilter(any_state))
-async def show_purchases(message: Message, state: FSMContext | None = None):
+async def show_purchases(event: Message | CallbackQuery, state: FSMContext | None = None):
     if state:
         await state.clear()
-    user = await db.get_user(message.from_user.id)
+    telegram_id = event.from_user.id
+    target_msg = event.message if isinstance(event, CallbackQuery) else event
+
+    user = await db.get_user(telegram_id)
     if not user:
-        await message.answer("❌ Профиль не найден. Нажмите /start")
+        if isinstance(event, CallbackQuery):
+            await event.answer("❌ Профиль не найден. Нажмите /start", show_alert=True)
+        else:
+            await target_msg.answer("❌ Профиль не найден. Нажмите /start")
         return
 
     lang = user.get("language", "ru")
@@ -222,11 +244,13 @@ async def show_purchases(message: Message, state: FSMContext | None = None):
     purchases = await db.get_user_purchases(user["id"])
 
     if not purchases:
-        await message.answer(
+        await target_msg.answer(
             get_text(lang, "contracts_empty", wallet=wallet_str),
             reply_markup=contracts_kb(lang),
             parse_mode="HTML"
         )
+        if isinstance(event, CallbackQuery):
+            await event.answer()
         return
 
     status_map = {
@@ -251,4 +275,6 @@ async def show_purchases(message: Message, state: FSMContext | None = None):
             text += "⏱ Срок: ♾ Бессрочно\n"
         text += "\n"
 
-    await message.answer(text, reply_markup=contracts_kb(lang), parse_mode="HTML")
+    await target_msg.answer(text, reply_markup=contracts_kb(lang), parse_mode="HTML")
+    if isinstance(event, CallbackQuery):
+        await event.answer()

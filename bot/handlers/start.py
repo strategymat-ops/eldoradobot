@@ -106,23 +106,23 @@ async def menu_navigation(callback: CallbackQuery):
         await show_packages(callback, None)
     elif action == "profile":
         from bot.handlers.profile import show_profile as profile_handler
-        await profile_handler(callback.message)
+        await profile_handler(callback)
     elif action == "referral":
         from bot.handlers.referral import show_referral_program
         await show_referral_program(callback)
     elif action == "contracts":
         from bot.handlers.profile import show_purchases as contracts_handler
-        await contracts_handler(callback.message)
+        await contracts_handler(callback)
     elif action == "balance":
         from bot.handlers.profile import show_balance as balance_handler
-        await balance_handler(callback.message)
+        await balance_handler(callback)
     elif action == "help":
         await callback.message.answer(get_text(lang, "help_text"), parse_mode="HTML")
     elif action == "lang":
         await callback.message.answer(get_text(lang, "choose_lang"), reply_markup=lang_kb())
     elif action == "admin":
-        from bot.handlers.admin import show_admin_panel
-        await show_admin_panel(callback.message)
+        from bot.handlers.admin import admin_panel_cb
+        await admin_panel_cb(callback)
     elif action == "support":
         from bot.handlers.support import cmd_support
         await cmd_support(callback, None)

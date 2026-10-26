@@ -78,10 +78,15 @@ def format_progress_bar(percent: float, length: int = 10) -> str:
     return f"[{bar}] {clamped:.0f}%"
 
 
-def format_display_id(raw_id: int | None, offset: int = 14250) -> int:
+def format_display_id(raw_id: int | None, offset: int | str = 14250) -> int | str:
     """Ensure displayed ID looks multi-thousand for social proof even if database ID was created before sequence bump."""
     if raw_id is None:
         return offset
+    if isinstance(offset, str):
+        if offset.isdigit():
+            offset = int(offset)
+        else:
+            return f"{offset}-{int(raw_id)}"
     if int(raw_id) < 10000:
         return int(raw_id) + offset
     return int(raw_id)

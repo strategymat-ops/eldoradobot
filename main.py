@@ -19,7 +19,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.client.default import DefaultBotProperties
 
 from bot.config import BOT_TOKEN, DATABASE_URL
-from bot.database import init_db, seed_packages, accrue_daily_rewards
+from bot.database import init_db, seed_packages
 from bot.handlers import start, packages, profile, referral, admin, support
 
 logging.basicConfig(
@@ -142,43 +142,10 @@ async def keep_alive_task():
                 logger.warning("Keep-alive ping warning: %s", e)
 
 
-async def daily_rewards_task(bot: Bot | None = None):
-    """Accrue daily 15% dividend credits across all active contracts in optimized bulk batches.
-    Runs every 30 minutes; database guards ensure each contract is credited only once per calendar day.
-    """
-    from bot.locales import get_text
-    from bot.utils import html_escape
-    await asyncio.sleep(10)
-    while True:
-        try:
-            result = await accrue_daily_rewards()
-            if result.get("items"):
-                logger.info(
-                    "Daily rewards accrued: %s contracts, %.2f USDT",
-                    result["items"],
-                    result["total"],
-                )
-                if bot:
-                    for user_notif in result.get("user_notifications", []):
-                        try:
-                            lang = user_notif.get("language") or "ru"
-                            wallet_raw = user_notif.get("wallet_address") or ""
-                            wallet_display = f"<code>{html_escape(wallet_raw)}</code> ✅" if wallet_raw else "⚠️ <i>Не привязан</i>"
-                            pkgs_str = "\n".join(user_notif.get("packages", []))
-                            notif_text = get_text(
-                                lang, "daily_reward_notif",
-                                name=html_escape(user_notif.get("full_name") or "Инвестор"),
-                                amount=user_notif.get("amount", 0.0),
-                                wallet=wallet_display,
-                                packages=pkgs_str
-                            )
-                            await bot.send_message(user_notif["telegram_id"], notif_text, parse_mode="HTML")
-                            await asyncio.sleep(0.04)
-                        except Exception as e:
-                            logger.warning("Auto daily reward notif failed for %s: %s", user_notif.get("telegram_id"), e)
-        except Exception as e:
-            logger.exception("Daily rewards task failed: %s", e)
-        await asyncio.sleep(1800)  # Check every 30 minutes
+# Note: Daily rewards accrual and user notifications are triggered manually
+# by the administrator via the Admin Panel ("Начислить daily rewards"),
+# ensuring payouts and notifications are sent strictly under administrative control.
+
 
 
 async def memory_cleanup_task():
@@ -249,7 +216,6 @@ async def main():
 
     # 5. Start background maintenance tasks
     asyncio.create_task(keep_alive_task())
-    asyncio.create_task(daily_rewards_task(bot))
     asyncio.create_task(memory_cleanup_task())
 
     # Register routers

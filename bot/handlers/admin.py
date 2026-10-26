@@ -765,63 +765,6 @@ async def admin_accrue_rewards(callback: CallbackQuery):
     )
     await callback.answer("Начисления и уведомления отправлены!")
 
-@router.callback_query(F.data == "admin:export_csv")
-async def admin_export_csv(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        return
-
-    await db.accrue_daily_rewards()
-    payout = await db.create_payout_run()
-    if payout["users_count"] == 0:
-        missing_wallets = await db.get_missing_wallet_report()
-        if missing_wallets:
-            await callback.message.answer(
-                "⚠️ Есть пользователи с балансом, но без кошелька: "
-                f"<b>{len(missing_wallets)}</b>. Они не попали в CSV.",
-                parse_mode="HTML"
-            )
-        await callback.answer("Нет пользователей с балансом и кошельком", show_alert=True)
-        return
-
-    output = io.StringIO()
-    writer = csv.writer(output)
-    writer.writerow([
-        "Payout Run ID", "Telegram ID", "Username", "Full Name",
-        "Wallet Address", "Amount (USDT)", "Status"
-    ])
-    
-    items = await db.get_payout_items(payout["id"])
-    for item in items:
-        writer.writerow([
-            payout["id"],
-            item['telegram_id'],
-            item['username'] or "",
-            item['full_name'],
-            item['wallet_address'],
-            f"{item['amount']:.2f}",
-            item['status'],
-        ])
-
-    csv_bytes = output.getvalue().encode('utf-8-sig') # BOM for Excel
-    file = BufferedInputFile(csv_bytes, filename=f"payouts_run_{payout['id']}.csv")
-    missing_wallets = await db.get_missing_wallet_report()
-    missing_text = ""
-    if missing_wallets:
-        missing_text = f"\n⚠️ Без кошелька не включены: <b>{len(missing_wallets)}</b>"
-    
-    await callback.message.answer_document(
-        document=file, 
-        caption=(
-            f"📊 <b>Реестр ежедневных выплат #{payout['id']}</b>\n"
-            f"Пользователей в CSV: <b>{payout['users_count']}</b>\n"
-            f"Сумма к выплате: <b>{payout['total_amount']:.2f} USDT</b>"
-            f"{missing_text}\n\n"
-            "После фактической отправки средств нажмите кнопку ниже, чтобы списать баланс."
-        ),
-        reply_markup=payout_run_kb(payout["id"]),
-        parse_mode="HTML",
-    )
-    await callback.answer("CSV сформирован")
 
 
 def format_payout_receipt(item: dict, run_id: int, lang: str = "ru") -> str:
@@ -1560,7 +1503,7 @@ async def admin_broadcast_confirm(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.callback_query(F.data == "admin:broadcast:cancel")
+@router.callback_query(F.data.in_(["admin_broadcast:cancel", "admin:broadcast:cancel"]))
 async def admin_broadcast_cancel(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         return
@@ -1616,7 +1559,7 @@ async def admin_today_payouts_csv_handler(callback: CallbackQuery):
         status_wallet = "ГОТОВ К ВЫПЛАТЕ" if it["has_wallet"] else "⚠️ КОШЕЛЕК НЕ УКАЗАН"
         writer.writerow([
             idx,
-            format_display_id(it["id"], "US"),
+            format_display_id(it["id"], 14250),
             it["telegram_id"],
             f"@{it['username']}" if it["username"] else "нет",
             it["full_name"],
@@ -1738,9 +1681,14 @@ async def admin_add_balance_cmd(message: Message):
     user = None
     if target.isdigit():
         uid = int(target)
-        user = await db.get_user(uid)
-        if not user:
+        if uid < 10000000:
             user = await db.get_user_by_id(uid)
+            if not user:
+                user = await db.get_user(uid)
+        else:
+            user = await db.get_user(uid)
+            if not user:
+                user = await db.get_user_by_id(uid)
 
     if not user:
         await message.answer(f"❌ Пользователь с идентификатором {target} не найден.")
@@ -1751,10 +1699,11 @@ async def admin_add_balance_cmd(message: Message):
     await db.create_transaction(user["id"], amount, "admin_adjustment", f"Корректировка администратора: {amount:+.2f} USDT")
 
     new_user = await db.get_user_by_id(user["id"])
+    u_display_id = format_display_id(user['id'], 14250)
     await message.answer(
         f"✅ <b>{action_type} выполнено!</b>\n\n"
-        f"👤 Пользователь: {html_escape(user['full_name'])} (@{user['username'] or '—'})\n"
-        f"🆔 ID: <code>#{format_display_id(user['id'], 'US')}</code> (TG: <code>{user['telegram_id']}</code>)\n"
+        f"👤 Пользователь: {html_escape(user['full_name'])} (@{html_escape(user['username'] or '—')})\n"
+        f"🆔 ID: <code>#{u_display_id}</code> (TG: <code>{user['telegram_id']}</code>)\n"
         f"💵 Изменение: <b>{amount:+.2f} USDT</b>\n"
         f"💰 Новый баланс: <b>{new_user['balance']:.2f} USDT</b>",
         parse_mode="HTML"

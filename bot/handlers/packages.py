@@ -394,6 +394,16 @@ async def request_payment_proof(callback: CallbackQuery, state: FSMContext):
     purchase_id = int(callback.data.split(":")[1])
     purchase = await db.get_purchase(purchase_id)
 
+    if not purchase:
+        await callback.answer("Заказ не найден", show_alert=True)
+        return
+    if purchase["telegram_id"] != callback.from_user.id:
+        await callback.answer("Доступ запрещен", show_alert=True)
+        return
+    if purchase["status"] != "pending":
+        await callback.answer("Этот заказ уже обработан", show_alert=True)
+        return
+
     user_wallet = user.get("wallet_address") or "" if user else ""
     if not is_evm_wallet(user_wallet):
         pkg_id = purchase.get("package_id") if purchase else 1
@@ -426,9 +436,19 @@ async def receive_payment_proof_photo(message: Message, state: FSMContext):
         await state.clear()
         return
 
+    purchase = await db.get_purchase(purchase_id)
+    if not purchase or purchase["telegram_id"] != message.from_user.id:
+        await message.answer("Error")
+        await state.clear()
+        return
+
+    if purchase["status"] != "pending":
+        await message.answer("⚠️ Этот заказ уже был обработан.")
+        await state.clear()
+        return
+
     user = await db.get_user(message.from_user.id)
     user_wallet = user.get("wallet_address") or "" if user else ""
-    purchase = await db.get_purchase(purchase_id)
     if not is_evm_wallet(user_wallet):
         pkg_id = purchase.get("package_id") if purchase else 1
         await message.answer(
@@ -483,9 +503,19 @@ async def receive_payment_proof_doc(message: Message, state: FSMContext):
         await state.clear()
         return
 
+    purchase = await db.get_purchase(purchase_id)
+    if not purchase or purchase["telegram_id"] != message.from_user.id:
+        await message.answer("Error")
+        await state.clear()
+        return
+
+    if purchase["status"] != "pending":
+        await message.answer("⚠️ Этот заказ уже был обработан.")
+        await state.clear()
+        return
+
     user = await db.get_user(message.from_user.id)
     user_wallet = user.get("wallet_address") or "" if user else ""
-    purchase = await db.get_purchase(purchase_id)
     if not is_evm_wallet(user_wallet):
         pkg_id = purchase.get("package_id") if purchase else 1
         await message.answer(
@@ -545,8 +575,13 @@ async def receive_payment_proof_text(message: Message, state: FSMContext):
         return
 
     purchase = await db.get_purchase(purchase_id)
-    if not purchase:
+    if not purchase or purchase["telegram_id"] != message.from_user.id:
         await message.answer("Error")
+        await state.clear()
+        return
+
+    if purchase["status"] != "pending":
+        await message.answer("⚠️ Этот заказ уже был обработан.")
         await state.clear()
         return
 
@@ -632,14 +667,32 @@ async def invalid_proof(message: Message, state: FSMContext):
 @router.callback_query(F.data.startswith("cancel_purchase:"))
 async def cancel_purchase(callback: CallbackQuery, state: FSMContext):
     purchase_id = int(callback.data.split(":")[1])
+    purchase = await db.get_purchase(purchase_id)
+    if not purchase:
+        await callback.answer("Заказ не найден", show_alert=True)
+        return
+    if purchase["telegram_id"] != callback.from_user.id:
+        await callback.answer("Доступ запрещен", show_alert=True)
+        return
+    if purchase["status"] != "pending":
+        await callback.answer("Этот заказ уже обработан", show_alert=True)
+        return
+
     await db.reject_purchase(purchase_id, "Отменено пользователем")
     await state.clear()
 
     user = await db.get_user(callback.from_user.id)
     lang = user.get("language", "ru") if user else "ru"
-    
-    await callback.message.edit_text(
-        get_text(lang, "purchase_cancelled", id=purchase_id),
-        parse_mode="HTML"
-    )
+    display_id = format_display_id(purchase_id, 28430)
+
+    try:
+        await callback.message.edit_text(
+            get_text(lang, "purchase_cancelled", id=display_id),
+            parse_mode="HTML"
+        )
+    except Exception:
+        await callback.message.answer(
+            get_text(lang, "purchase_cancelled", id=display_id),
+            parse_mode="HTML"
+        )
     await callback.answer("Заказ отменён")

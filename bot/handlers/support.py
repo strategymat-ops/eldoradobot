@@ -169,6 +169,14 @@ async def user_reply_ticket_start(callback: CallbackQuery, state: FSMContext):
         await callback.answer("Обращение не найдено", show_alert=True)
         return
 
+    if ticket["telegram_id"] != callback.from_user.id and callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Доступ запрещен", show_alert=True)
+        return
+
+    if ticket.get("status") == "closed":
+        await callback.answer("Обращение уже закрыто", show_alert=True)
+        return
+
     await state.set_state(SupportStates.waiting_reply)
     await state.update_data(ticket_id=ticket_id)
 
@@ -252,12 +260,29 @@ async def user_reply_ticket_send(message: Message, state: FSMContext):
 @router.callback_query(F.data.startswith("user_close_ticket:"))
 async def user_close_ticket_handler(callback: CallbackQuery):
     ticket_id = int(callback.data.split(":")[1])
+    ticket = await db.get_support_ticket(ticket_id)
+    if not ticket:
+        await callback.answer("Обращение не найдено", show_alert=True)
+        return
+    if ticket["telegram_id"] != callback.from_user.id and callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Доступ запрещен", show_alert=True)
+        return
+    if ticket.get("status") == "closed":
+        await callback.answer("Тикет уже закрыт", show_alert=True)
+        return
+
     await db.close_support_ticket(ticket_id)
     display_id = format_display_id(ticket_id, 19350)
-    await callback.message.edit_text(
-        f"✅ <b>Обращение #{display_id} закрыто.</b>\nСпасибо за обращение в поддержку El Dorado!",
-        parse_mode="HTML"
-    )
+    try:
+        await callback.message.edit_text(
+            f"✅ <b>Обращение #{display_id} закрыто.</b>\nСпасибо за обращение в поддержку El Dorado!",
+            parse_mode="HTML"
+        )
+    except Exception:
+        await callback.message.answer(
+            f"✅ <b>Обращение #{display_id} закрыто.</b>\nСпасибо за обращение в поддержку El Dorado!",
+            parse_mode="HTML"
+        )
     await callback.answer("Тикет закрыт")
 
 

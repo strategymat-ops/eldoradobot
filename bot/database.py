@@ -439,16 +439,20 @@ async def get_referrals(user_id: int) -> list[dict]:
                 u.username,
                 u.full_name,
                 u.created_at,
-                COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'active'), 0) AS total_invested,
-                COALESCE(SUM(t.amount) FILTER (
-                    WHERE t.type = 'referral_bonus'
-                    AND t.description LIKE '%' || u.full_name || '%'
-                ), 0) AS bonus_earned
+                COALESCE((
+                    SELECT SUM(p.amount)
+                    FROM purchases p
+                    WHERE p.user_id = u.id AND p.status = 'confirmed'
+                ), 0.0) AS total_invested,
+                COALESCE((
+                    SELECT SUM(t.amount)
+                    FROM transactions t
+                    WHERE t.user_id = $1
+                      AND t.type = 'referral_bonus'
+                      AND (t.description LIKE '%[ref:' || u.id || ']%' OR t.description LIKE '%' || u.full_name || '%')
+                ), 0.0) AS bonus_earned
             FROM users u
-            LEFT JOIN purchases p ON p.user_id = u.id
-            LEFT JOIN transactions t ON t.user_id = $1 AND t.type = 'referral_bonus'
             WHERE u.referrer_id = $1
-            GROUP BY u.id, u.telegram_id, u.username, u.full_name, u.created_at
             ORDER BY u.created_at DESC
         """, user_id)
         return [dict(row) for row in rows]
@@ -460,14 +464,22 @@ async def get_referral_stats(user_id: int) -> dict:
         row = await db.fetchrow("""
             SELECT
                 COUNT(u.id) AS referral_count,
-                COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'active'), 0) AS total_referral_invested,
-                COALESCE(SUM(t.amount) FILTER (WHERE t.type = 'referral_bonus'), 0) AS total_bonus_earned
+                COALESCE((
+                    SELECT SUM(p.amount)
+                    FROM purchases p
+                    JOIN users ru ON p.user_id = ru.id
+                    WHERE ru.referrer_id = $1 AND p.status = 'confirmed'
+                ), 0.0) AS total_referral_invested,
+                COALESCE((
+                    SELECT SUM(t.amount)
+                    FROM transactions t
+                    WHERE t.user_id = $1 AND t.type = 'referral_bonus'
+                ), 0.0) AS total_bonus_earned
             FROM users u
-            LEFT JOIN purchases p ON p.user_id = u.id
-            LEFT JOIN transactions t ON t.user_id = $1 AND t.type = 'referral_bonus'
             WHERE u.referrer_id = $1
         """, user_id)
         return dict(row) if row else {"referral_count": 0, "total_referral_invested": 0.0, "total_bonus_earned": 0.0}
+
 
 async def get_all_users(limit: int = 50, offset: int = 0) -> list[dict]:
     async with pool.acquire() as db:
@@ -849,7 +861,7 @@ async def confirm_purchase(purchase_id: int, duration_days: int = 0, daily_perce
 async def reject_purchase(purchase_id: int, note: str = ""):
     async with pool.acquire() as db:
         await db.execute(
-            "UPDATE purchases SET status = 'rejected', admin_note = $1 WHERE id = $2",
+            "UPDATE purchases SET status = 'rejected', admin_note = $1 WHERE id = $2 AND status = 'pending'",
             note, purchase_id
         )
 
@@ -908,7 +920,9 @@ async def accrue_daily_rewards() -> dict:
     async with pool.acquire() as db:
         async with db.transaction():
             rows = await db.fetch("""
-                SELECT p.id, p.user_id, p.amount, p.daily_percent, p.accrued_until,
+                SELECT p.id, p.user_id, p.amount,
+                       COALESCE(NULLIF(p.daily_percent, 0), pkg.daily_percent, 15.0) AS daily_percent,
+                       p.accrued_until,
                        p.confirmed_at,
                        CURRENT_DATE AS accrue_to,
                        pkg.name AS package_name,
@@ -920,7 +934,7 @@ async def accrue_daily_rewards() -> dict:
                 WHERE p.status = 'confirmed'
                   AND (p.expires_at IS NULL OR p.expires_at::date >= CURRENT_DATE)
                   AND (p.accrued_until IS NULL OR p.accrued_until < CURRENT_DATE)
-                  AND p.daily_percent > 0
+                  AND COALESCE(NULLIF(p.daily_percent, 0), pkg.daily_percent, 15.0) > 0
             """)
 
             if not rows:
@@ -932,6 +946,8 @@ async def accrue_daily_rewards() -> dict:
             user_accruals = {}
             tx_inserts = []
             notifications_map = {}
+
+            from html import escape as _html_esc
 
             for row in rows:
                 from_date = row["accrued_until"]
@@ -968,8 +984,9 @@ async def accrue_daily_rewards() -> dict:
                     }
                 notifications_map[uid]["amount"] += amount
                 emoji = row.get("package_emoji") or "📦"
+                pkg_name_esc = _html_esc(row.get("package_name") or "Контракт", quote=False)
                 notifications_map[uid]["packages"].append(
-                    f"• {emoji} <b>{row['package_name']}</b> (+{amount:.2f} USDT)"
+                    f"• {emoji} <b>{pkg_name_esc}</b> (+{amount:.2f} USDT)"
                 )
 
             if purchase_updates:

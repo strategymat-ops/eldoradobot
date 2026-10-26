@@ -64,7 +64,7 @@ async def activate_purchase(bot, purchase_id: int) -> dict:
                 user["referrer_id"],
                 referral_bonus,
                 "referral_bonus",
-                f"Бонус за реферала {user['full_name']}",
+                f"Бонус за реферала {user['full_name']} [ref:{user['id']}]",
             )
             referrer_user = await db.get_user_by_id(user["referrer_id"])
             if referrer_user:
