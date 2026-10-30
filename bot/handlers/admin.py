@@ -692,12 +692,11 @@ async def admin_pending(callback: CallbackQuery):
         if proof and str(proof).startswith("txid:"):
             raw_txid = str(proof)[5:]
             bep20_url = get_explorer_tx_url(raw_txid, "BEP-20")
-            erc20_url = get_explorer_tx_url(raw_txid, "ERC-20")
             text += (
                 f"\n🔗 TxID: <code>{html_escape(raw_txid)}</code>\n"
+                f"🌐 Сеть: <b>🟡 BNB Chain (BEP-20)</b>\n"
                 f"🔎 <b>Проверка в сети:</b>\n"
-                f"• <a href='{bep20_url}'>BscScan (BEP-20)</a>\n"
-                f"• <a href='{erc20_url}'>Etherscan (ERC-20)</a>"
+                f"• <a href='{bep20_url}'>BscScan (BEP-20)</a>"
             )
             await callback.message.answer(
                 text, reply_markup=admin_purchase_kb(p["id"], has_wallet=has_wallet), parse_mode="HTML"
@@ -791,7 +790,7 @@ def format_payout_receipt(item: dict, run_id: int, lang: str = "ru") -> str:
             f"🆔 <b>Account ID:</b> <code>#{user_id}</code>\n"
             "💳 <b>Payout Wallet:</b>\n"
             f"<code>{wallet}</code>\n"
-            "🌐 <b>Payment Network:</b> <b>USDT (BEP-20 / ERC-20)</b>\n"
+            "🌐 <b>Payment Network:</b> <b>USDT (BEP-20 / BNB Chain)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             "💰 <b>NET PAYOUT AMOUNT:</b>\n"
             f"   💎 <b>+{amount:,.2f} USDT</b>\n\n"
@@ -816,7 +815,7 @@ def format_payout_receipt(item: dict, run_id: int, lang: str = "ru") -> str:
             f"🆔 <b>ID de Inversor:</b> <code>#{user_id}</code>\n"
             "💳 <b>Billetera de Cobro:</b>\n"
             f"<code>{wallet}</code>\n"
-            "🌐 <b>Red de Pago:</b> <b>USDT (BEP-20 / ERC-20)</b>\n"
+            "🌐 <b>Red de Pago:</b> <b>USDT (BEP-20 / BNB Chain)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             "💰 <b>IMPORTE DE COBRO:</b>\n"
             f"   💎 <b>+{amount:,.2f} USDT</b>\n\n"
@@ -841,7 +840,7 @@ def format_payout_receipt(item: dict, run_id: int, lang: str = "ru") -> str:
             f"🆔 <b>ID аккаунта:</b> <code>#{user_id}</code>\n"
             "💳 <b>Кошелек зачисления:</b>\n"
             f"<code>{wallet}</code>\n"
-            "🌐 <b>Платежная сеть:</b> <b>USDT (BEP-20 / ERC-20)</b>\n"
+            "🌐 <b>Платежная сеть:</b> <b>USDT (BEP-20 / BNB Chain)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             "💰 <b>СУММА НАЧИСЛЕНИЯ:</b>\n"
             f"   💎 <b>+{amount:,.2f} USDT</b>\n\n"
@@ -1102,10 +1101,16 @@ async def admin_wallet_delete(callback: CallbackQuery):
 async def admin_wallet_add_start(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         return
+    await state.update_data(network="USDT (BEP-20)")
+    await state.set_state(WalletAddStates.waiting_address)
     await callback.message.edit_text(
         "💳 <b>Добавление кошелька для приема оплаты</b>\n\n"
-        "Выберите сеть для нового кошелька:",
-        reply_markup=admin_wallet_network_kb(),
+        "🌐 Сеть: 🟡 <b>USDT (BEP-20 / BNB Chain)</b>\n\n"
+        "Введите адрес кошелька формата <code>0x...</code>:\n"
+        "Для отмены отправьте /cancel",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 Отмена", callback_data="admin:wallets")]
+        ]),
         parse_mode="HTML"
     )
     await callback.answer()

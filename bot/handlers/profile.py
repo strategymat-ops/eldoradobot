@@ -20,7 +20,7 @@ class ProfileStates(StatesGroup):
 def _wallet_label(user: dict, lang: str) -> str:
     wallet = user.get("wallet_address")
     if wallet:
-        return f"✅ <code>{html_escape(wallet)}</code>\n    └─ <i>Сети: 🟡 BEP-20 / 🔷 ERC-20</i>"
+        return f"✅ <code>{html_escape(wallet)}</code>\n    └─ <i>Сеть: 🟡 BNB Chain (BEP-20)</i>"
     return {
         "ru": "⚠️ Не привязан (нажмите кнопку ниже)",
         "en": "⚠️ Not linked (click button below)",
@@ -140,9 +140,9 @@ async def receive_wallet(message: Message, state: FSMContext):
 
     if not is_evm_wallet(wallet):
         invalid_msg = {
-            "ru": "❌ Неверный формат адреса. Отправьте адрес сетей 🟡 BEP-20 (BSC) или 🔷 ERC-20 (Ethereum) в формате <code>0x...</code> (42 символа).",
-            "en": "❌ Invalid wallet format. Send a USDT address for 🟡 BEP-20 (BSC) or 🔷 ERC-20 in <code>0x...</code> format (42 characters).",
-            "es": "❌ Formato de dirección no válido. Envía una dirección USDT de 🟡 BEP-20 (BSC) o 🔷 ERC-20 en formato <code>0x...</code> (42 caracteres).",
+            "ru": "❌ Неверный формат адреса. Отправьте адрес сети 🟡 BNB Chain (BEP-20) в формате <code>0x...</code> (42 символа).",
+            "en": "❌ Invalid wallet format. Send a USDT address for 🟡 BNB Chain (BEP-20) in <code>0x...</code> format (42 characters).",
+            "es": "❌ Formato de dirección no válido. Envía una dirección USDT de 🟡 BNB Chain (BEP-20) en formato <code>0x...</code> (42 caracteres).",
         }.get(lang, "Invalid wallet format")
         await message.answer(invalid_msg, parse_mode="HTML")
         return

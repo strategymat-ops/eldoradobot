@@ -198,17 +198,15 @@ def calculator_back_kb(package_id: int, lang: str = "ru") -> InlineKeyboardMarku
 
 def payment_confirm_kb(purchase_id: int, wallets: list[dict] | None = None) -> InlineKeyboardMarkup:
     buttons = []
-    # Two buttons per active wallet: copy address and QR code
+    # Buttons for active BNB Chain (BEP-20) wallet: copy address and QR code
     for w in (wallets or []):
-        net = w.get("network", "")
-        label = w.get("label") or net
         buttons.append([
             InlineKeyboardButton(
-                text=f"📋 Скопировать {label}",
+                text="📋 Скопировать адрес (BEP-20)",
                 callback_data=f"copy_wallet:{w['id']}:{purchase_id}"
             ),
             InlineKeyboardButton(
-                text=f"📷 QR-код {net}",
+                text="📷 QR-код (BEP-20)",
                 callback_data=f"show_qr:{w['id']}:{purchase_id}"
             ),
         ])
@@ -348,8 +346,6 @@ def admin_broadcast_confirm_kb(total_users: int) -> InlineKeyboardMarkup:
 def admin_wallet_network_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🟡 USDT (BEP-20 / BNB Chain)", callback_data="admin_w_net:USDT (BEP-20)")],
-        [InlineKeyboardButton(text="🔷 USDT (ERC-20 / Ethereum)", callback_data="admin_w_net:USDT (ERC-20)")],
-        [InlineKeyboardButton(text="✍️ Другая сеть (ввести текстом)", callback_data="admin_w_net:custom")],
         [InlineKeyboardButton(text="🔙 Отмена", callback_data="admin:wallets")],
     ])
 
@@ -426,9 +422,6 @@ def admin_wallet_manage_kb(wallet: dict) -> InlineKeyboardMarkup:
 def admin_wallet_edit_network_kb(wallet_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🟡 USDT (BEP-20 / BNB Chain)", callback_data=f"admin_w_setnet:{wallet_id}:USDT (BEP-20)")],
-        [InlineKeyboardButton(text="🔷 USDT (ERC-20 / Ethereum)", callback_data=f"admin_w_setnet:{wallet_id}:USDT (ERC-20)")],
-        [InlineKeyboardButton(text="🔴 USDT (TRC-20 / Tron)", callback_data=f"admin_w_setnet:{wallet_id}:USDT (TRC-20)")],
-        [InlineKeyboardButton(text="💎 TON (The Open Network)", callback_data=f"admin_w_setnet:{wallet_id}:USDT (TON)")],
         [InlineKeyboardButton(text="🔙 Отмена", callback_data=f"admin_w_manage:{wallet_id}")],
     ])
 

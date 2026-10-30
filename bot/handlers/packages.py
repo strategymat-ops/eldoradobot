@@ -243,11 +243,14 @@ async def buy_package(callback: CallbackQuery, state: FSMContext):
 
     # Load active payment wallets from DB
     wallets = await db.get_payment_wallets(active_only=True)
-    if not wallets:
+    bep20_wallets = [w for w in wallets if "BEP-20" in w.get("network", "") or "BSC" in w.get("network", "")]
+    if not bep20_wallets and wallets:
+        bep20_wallets = wallets
+    if not bep20_wallets:
         await callback.answer("Кошелек оплаты пока не настроен", show_alert=True)
         await callback.message.answer(
             "⚠️ <b>Оплата временно недоступна</b>\n\n"
-            "Администратор еще не настроил кошельки для приема оплаты. Попробуйте чуть позже.",
+            "Администратор еще не настроил кошелек для приема оплаты в сети BNB Chain (BEP-20). Попробуйте чуть позже.",
             parse_mode="HTML"
         )
         return
@@ -267,23 +270,21 @@ async def buy_package(callback: CallbackQuery, state: FSMContext):
 
     # Build wallet list for message
     wallets_text = ""
-    for w in wallets:
-        label = w.get("label") or w.get("network", "")
-        net = w.get("network", "")
-        wallets_text += f"\n🔸 <b>{html_escape(label)}</b> ({html_escape(net)}):\n<code>{html_escape(w['address'])}</code>\n"
+    for w in bep20_wallets:
+        wallets_text += f"\n🔸 <b>Реквизиты для перевода (USDT BEP-20):</b>\n<code>{html_escape(w['address'])}</code>\n"
 
     display_order_id = format_display_id(purchase_id, 28430)
     text = (
         f"🏰 <b>ИМПЕРАТОРСКИЙ СЧЕТ НА ОПЛАТУ #{display_order_id}</b> ⚜️\n\n"
         f"<blockquote>📌 <b>Тариф:</b> {html_escape(pkg.get('emoji', '📦'))} {html_escape(pkg['name'])}\n"
         f"💵 <b>Сумма к оплате:</b> <code>{price:,.2f} USDT</code>\n"
+        f"🌐 <b>Сеть перевода:</b> 🟡 <b>BNB Chain (BEP-20)</b>\n"
         f"💳 <b>Ваш кошелек дивидендов:</b> <code>{html_escape(user_wallet)}</code></blockquote>\n\n"
-        "⚡ <b>Выберите сеть для перевода точной суммы:</b>\n"
+        "⚡ <b>Адрес для перевода точной суммы:</b>\n"
         f"{wallets_text}\n"
-        "💡 <i>Рекомендуем использовать 🟡 <b>BEP-20 (BNB Smart Chain)</b> — минимальная комиссия сети (~$0.15).</i>\n\n"
         "✅ После отправки перевода нажмите кнопку «📸 Отправить подтверждение оплаты» ниже."
     )
-    await callback.message.edit_text(text, reply_markup=payment_confirm_kb(purchase_id, wallets), parse_mode="HTML")
+    await callback.message.edit_text(text, reply_markup=payment_confirm_kb(purchase_id, bep20_wallets), parse_mode="HTML")
     await callback.answer()
 
 
@@ -301,10 +302,9 @@ async def show_wallet_address(callback: CallbackQuery):
     purchase = await db.get_purchase(purchase_id) if purchase_id else None
     amount_str = f"💵 <b>Сумма к оплате:</b> <code>{purchase['amount']:,.2f} USDT</code>\n" if purchase else ""
 
-    label = wallet.get("label") or wallet.get("network", "")
-    net = wallet.get("network", "")
+    label = "🟡 USDT (BNB Chain BEP-20)"
     await callback.message.answer(
-        f"📋 <b>Адрес для перевода {html_escape(label)}</b> ({html_escape(net)}):\n\n"
+        f"📋 <b>Адрес для перевода {html_escape(label)}</b>:\n\n"
         f"<code>{html_escape(wallet['address'])}</code>\n\n"
         f"{amount_str}"
         "<i>Нажмите на адрес выше, чтобы моментально скопировать его в буфер обмена.</i>",
@@ -314,7 +314,7 @@ async def show_wallet_address(callback: CallbackQuery):
     try:
         qr_bytes = make_qr_png(wallet["address"])
         caption = (
-            f"🏮 <b>QR-код для оплаты: {html_escape(label)} ({html_escape(net)})</b>\n\n"
+            f"🏮 <b>QR-код для оплаты: {html_escape(label)}</b>\n\n"
             f"{amount_str}"
             f"<code>{html_escape(wallet['address'])}</code>\n\n"
             "💡 <i>Отсканируйте камерой вашего криптокошелька.</i>"
@@ -343,14 +343,14 @@ async def show_wallet_qr(callback: CallbackQuery):
     purchase = await db.get_purchase(purchase_id) if purchase_id else None
     amount_str = f"💵 <b>Сумма к оплате:</b> <code>{purchase['amount']:,.2f} USDT</code>\n" if purchase else ""
 
-    label = wallet.get("label") or wallet.get("network", "")
-    net = wallet.get("network", "")
+    label = "USDT (BNB Chain BEP-20)"
+    net = "BEP-20"
 
     try:
         qr_bytes = make_qr_png(wallet["address"])
         caption = (
             f"🏮 <b>QR-КОД ДЛЯ ОПЛАТЫ — {html_escape(label)}</b> ⚜️\n\n"
-            f"🌐 <b>Сеть перевода:</b> <code>{html_escape(net)}</code>\n"
+            f"🌐 <b>Сеть перевода:</b> <code>BNB Chain (BEP-20)</code>\n"
             f"{amount_str}"
             f"📋 <b>Адрес:</b>\n<code>{html_escape(wallet['address'])}</code>\n\n"
             "💡 <i>Отсканируйте камерой Binance, Bybit, OKX, Trust Wallet или MetaMask для моментального перевода точной суммы.</i>"
@@ -369,7 +369,7 @@ async def show_wallet_qr(callback: CallbackQuery):
 @router.callback_query(F.data.startswith("payment_address:"))
 async def show_payment_address(callback: CallbackQuery):
     wallet_id_part = callback.data.split(":")[1] if ":" in callback.data else ""
-    address = ERC20_USDT_WALLET
+    address = BEP20_USDT_WALLET
     if wallet_id_part and wallet_id_part.isdigit():
         w = await db.get_payment_wallet(int(wallet_id_part))
         if w and w.get("address"):
@@ -625,7 +625,6 @@ async def receive_payment_proof_text(message: Message, state: FSMContext):
     for admin_id in ADMIN_IDS:
         try:
             bep20_url = get_explorer_tx_url(txid, "BEP-20")
-            erc20_url = get_explorer_tx_url(txid, "ERC-20")
             admin_text = get_text(
                 "ru", "admin_notify",
                 user_name=html_escape(purchase['user_name']),
@@ -638,9 +637,9 @@ async def receive_payment_proof_text(message: Message, state: FSMContext):
             msg = (
                 f"{admin_text}\n\n"
                 f"🔗 TxID: <code>{html_escape(txid)}</code>\n"
+                f"🌐 Сеть: <b>🟡 BNB Chain (BEP-20)</b>\n"
                 f"🔎 <b>Проверка в блокчейне:</b>\n"
-                f"• <a href='{bep20_url}'>BscScan (BEP-20)</a>\n"
-                f"• <a href='{erc20_url}'>Etherscan (ERC-20)</a>"
+                f"• <a href='{bep20_url}'>BscScan (BEP-20)</a>"
             )
             await message.bot.send_message(
                 admin_id,

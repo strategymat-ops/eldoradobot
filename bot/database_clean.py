@@ -242,18 +242,16 @@ async def init_db():
         """)
 
         # Seed default payment wallets if none exist
-        wallets_count = await db.fetchval("SELECT COUNT(*) FROM payment_wallets")
+        wallets_count = await db.fetchval("SELECT COUNT(*) FROM payment_wallets WHERE is_active = 1")
         if wallets_count == 0:
             if BEP20_USDT_WALLET:
                 await db.execute("""
                     INSERT INTO payment_wallets (network, address, label, is_active, sort_order)
                     VALUES ('USDT (BEP-20)', $1, '🟡 USDT (BEP-20 / BNB Chain)', 1, 1)
                 """, BEP20_USDT_WALLET)
-            if ERC20_USDT_WALLET:
-                await db.execute("""
-                    INSERT INTO payment_wallets (network, address, label, is_active, sort_order)
-                    VALUES ('USDT (ERC-20)', $1, '🔷 USDT (ERC-20 / Ethereum)', 1, 2)
-                """, ERC20_USDT_WALLET)
+
+        # Enforce BNB Chain BEP-20 only: deactivate non-BEP-20 wallets
+        await db.execute("UPDATE payment_wallets SET is_active = 0 WHERE network NOT LIKE '%BEP-20%' AND network NOT LIKE '%BSC%'")
 
         # Baseline sequence numbers for social proof (multi-thousand IDs)
         baseline_sequences = {
@@ -1143,12 +1141,8 @@ async def get_today_payout_registry() -> dict:
             wallet = (u["wallet_address"] or "").strip()
             has_wallet = bool(wallet and len(wallet) >= 10)
             
-            if wallet.startswith("0x") or wallet.startswith("0X"):
-                network = "USDT (BEP-20 / BSC)"
-            elif wallet.startswith("T") and len(wallet) == 34:
-                network = "USDT (TRC-20)"
-            elif has_wallet:
-                network = "EVM / USDT"
+            if has_wallet:
+                network = "USDT (BEP-20 / BNB Chain)"
             else:
                 network = "Не указан"
 
