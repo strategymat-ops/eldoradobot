@@ -790,9 +790,13 @@ async def get_package_sales_stats(package_id: int) -> dict:
 
 
 async def get_broadcast_target_users() -> list[int]:
+    """Return all active (non-blocked) telegram user IDs for broadcast."""
     async with pool.acquire() as db:
         rows = await db.fetch("SELECT telegram_id FROM users WHERE is_blocked = 0 ORDER BY id ASC")
         return [r["telegram_id"] for r in rows]
+
+# Alias for compatibility with admin broadcast handlers
+get_broadcast_user_ids = get_broadcast_target_users
 
 # ═══════════════════════════════════════════
 # PURCHASE OPERATIONS

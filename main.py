@@ -126,6 +126,11 @@ async def keep_alive_task():
     port = int(os.environ.get("PORT", 8080))
     ping_url = url or f"http://127.0.0.1:{port}/"
 
+    if not url:
+        logger.warning(
+            "RENDER_EXTERNAL_URL is not set! Render Free Tier may spin down after 15 minutes of inactivity. "
+            "To keep bot running 24/7, set RENDER_EXTERNAL_URL in Render Dashboard or set up a free pinger (e.g. cron-job.org)."
+        )
     logger.info("Keep-alive task active for: %s", ping_url)
     timeout = aiohttp.ClientTimeout(total=15)
     

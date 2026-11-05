@@ -1379,6 +1379,18 @@ async def admin_wallet_show_qr(callback: CallbackQuery):
 # ═══════════════════════════════════════════
 
 
+_active_broadcast_tasks: set[asyncio.Task] = set()
+
+
+async def _fetch_broadcast_user_ids() -> list[int]:
+    """Retrieve broadcast recipients with fallback for function name differences."""
+    if hasattr(db, "get_broadcast_target_users"):
+        return await db.get_broadcast_target_users()
+    if hasattr(db, "get_broadcast_user_ids"):
+        return await db.get_broadcast_user_ids()
+    return []
+
+
 async def run_broadcast_task(bot, admin_chat_id: int, src_chat_id: int, src_message_id: int, user_ids: list[int]):
     """Background broadcast runner with rate limiting, error catching, and flood wait protection."""
     sent = 0
@@ -1386,6 +1398,8 @@ async def run_broadcast_task(bot, admin_chat_id: int, src_chat_id: int, src_mess
     failed = 0
     start_time = time.time()
     total = len(user_ids)
+
+    logger.info("Starting broadcast to %d users (initiated by admin %s)", total, admin_chat_id)
 
     for i, user_id in enumerate(user_ids):
         try:
@@ -1397,6 +1411,7 @@ async def run_broadcast_task(bot, admin_chat_id: int, src_chat_id: int, src_mess
             sent += 1
         except TelegramRetryAfter as e:
             # Handle Telegram rate limits dynamically
+            logger.warning("Telegram flood limit hit during broadcast. Sleeping for %s seconds.", e.retry_after)
             await asyncio.sleep(e.retry_after + 1)
             try:
                 await bot.copy_message(
@@ -1407,10 +1422,18 @@ async def run_broadcast_task(bot, admin_chat_id: int, src_chat_id: int, src_mess
                 sent += 1
             except Exception:
                 failed += 1
-        except (TelegramForbiddenError, TelegramBadRequest):
+        except TelegramForbiddenError:
             blocked += 1
-        except Exception:
+            try:
+                await db.block_user(user_id, True)
+            except Exception:
+                pass
+        except TelegramBadRequest as br_err:
+            blocked += 1
+            logger.debug("TelegramBadRequest sending broadcast to %s: %s", user_id, br_err)
+        except Exception as e:
             failed += 1
+            logger.error("Unexpected error broadcasting to %s: %s", user_id, e)
 
         # Throttle to stay safely below Telegram's 30 msgs/sec global limit (~25 msgs/sec)
         await asyncio.sleep(0.04)
@@ -1427,6 +1450,8 @@ async def run_broadcast_task(bot, admin_chat_id: int, src_chat_id: int, src_mess
                 pass
 
     elapsed = round(time.time() - start_time, 1)
+    logger.info("Broadcast finished: total=%d, sent=%d, blocked=%d, failed=%d, elapsed=%.1fs",
+                total, sent, blocked, failed, elapsed)
     report = (
         f"📢 <b>Рассылка успешно завершена!</b>\n\n"
         f"<blockquote>👥 Всего получателей: <b>{total}</b>\n"
@@ -1437,8 +1462,8 @@ async def run_broadcast_task(bot, admin_chat_id: int, src_chat_id: int, src_mess
     )
     try:
         await bot.send_message(admin_chat_id, report, parse_mode="HTML")
-    except Exception:
-        pass
+    except Exception as e:
+        logger.error("Failed to send broadcast report to admin %s: %s", admin_chat_id, e)
 
 
 @router.callback_query(F.data == "admin:broadcast")
@@ -1465,8 +1490,17 @@ async def admin_broadcast_preview(message: Message, state: FSMContext):
         await message.answer("❌ Рассылка отменена.", reply_markup=admin_panel_kb())
         return
 
-    user_ids = await db.get_broadcast_user_ids()
+    user_ids = await _fetch_broadcast_user_ids()
     total_users = len(user_ids)
+
+    if total_users == 0:
+        await state.clear()
+        await message.answer(
+            "⚠️ <b>В базе данных нет активных пользователей для рассылки.</b>",
+            reply_markup=admin_panel_kb(),
+            parse_mode="HTML"
+        )
+        return
 
     await state.set_state(BroadcastStates.waiting_confirm)
     await state.update_data(
@@ -1494,7 +1528,16 @@ async def admin_broadcast_confirm(callback: CallbackQuery, state: FSMContext):
     src_message_id = data.get("src_message_id")
     await state.clear()
 
-    user_ids = await db.get_broadcast_user_ids()
+    if not src_chat_id or not src_message_id:
+        await callback.message.edit_text(
+            "⚠️ <b>Данные сообщения устарели.</b> Пожалуйста, отправьте сообщение заново через меню рассылки.",
+            reply_markup=admin_panel_kb(),
+            parse_mode="HTML"
+        )
+        await callback.answer()
+        return
+
+    user_ids = await _fetch_broadcast_user_ids()
     await callback.message.edit_text(
         f"🚀 <b>Рассылка запущена в фоновом режиме!</b>\n\n"
         f"Отправка на <b>{len(user_ids)}</b> пользователей началась.\n"
@@ -1502,9 +1545,11 @@ async def admin_broadcast_confirm(callback: CallbackQuery, state: FSMContext):
         "Мы уведомим вас отдельным сообщением по завершении.",
         parse_mode="HTML"
     )
-    asyncio.create_task(run_broadcast_task(
+    task = asyncio.create_task(run_broadcast_task(
         callback.bot, callback.from_user.id, src_chat_id, src_message_id, user_ids
     ))
+    _active_broadcast_tasks.add(task)
+    task.add_done_callback(_active_broadcast_tasks.discard)
     await callback.answer()
 
 

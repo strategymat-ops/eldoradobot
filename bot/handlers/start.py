@@ -35,6 +35,11 @@ async def cmd_start(message: Message, state: FSMContext):
     user = await db.get_user(telegram_id)
 
     if user:
+        if user.get("is_blocked"):
+            try:
+                await db.block_user(telegram_id, False)
+            except Exception as e:
+                pass
         lang = user.get("language", "ru")
         wallet_str = _wallet_label(user, lang)
         kb = admin_menu_kb(lang) if telegram_id in ADMIN_IDS else main_menu_kb(lang)
