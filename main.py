@@ -223,13 +223,13 @@ async def main():
     asyncio.create_task(keep_alive_task())
     asyncio.create_task(memory_cleanup_task())
 
-    # Register routers
+    # Register routers (admin.router first so administrative FSM states take precedence)
+    dp.include_router(admin.router)
     dp.include_router(start.router)
     dp.include_router(packages.router)
     dp.include_router(profile.router)
     dp.include_router(referral.router)
     dp.include_router(support.router)
-    dp.include_router(admin.router)
 
     # Global error handler: prevent tracebacks from ever leaking to Telegram users
     @dp.error()

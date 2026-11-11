@@ -92,35 +92,45 @@ def format_display_id(raw_id: int | None, offset: int | str = 14250) -> int | st
     return int(raw_id)
 
 
+_EXACT_MENU_BUTTONS = {
+    # Russian
+    "🖥 тарифы", "💳 кошелек выплат", "👤 кабинет", "🤝 пригласить и заработать",
+    "📊 активные контракты", "💵 баланс (usdt)", "ℹ️ справка и faq", "💬 служба поддержки",
+    "⚙️ управление", "🌐 язык / language", "🔄 перезапуск", "отмена", "cancel",
+    "тарифы", "кошелек", "кошелёк", "кабинет", "профиль", "рефералы", "партнерка",
+    "партнёрка", "поддержка", "справка", "баланс", "контракты",
+    # English
+    "🖥 tariffs", "💳 payout wallet", "👤 dashboard", "🤝 invite & earn",
+    "📊 active contracts", "💵 balance (usdt)", "ℹ️ help & faq", "💬 customer support",
+    "⚙️ management", "🌐 language", "🔄 restart",
+    # Spanish
+    "🖥 planes", "💳 billetera de cobro", "👤 mi panel", "🤝 invitar y ganar",
+    "📊 contratos activos", "💵 saldo (usdt)", "ℹ️ ayuda & faq", "💬 soporte al cliente",
+    "⚙️ gestión", "🌐 idioma / language", "🔄 reiniciar",
+}
+
+
 def is_menu_command_or_button(text: str) -> bool:
-    """Detect if incoming text is a menu button click or command, so FSM states don't swallow it."""
+    """Detect if incoming text is a menu button click or command, so FSM states don't swallow it.
+    Strictly ignores multi-line texts or long messages to prevent intercepting user input or broadcasts.
+    """
     if not text:
         return False
     t = text.strip()
     if t.startswith("/"):
         return True
-    lower = t.lower()
-    keywords = (
-        "тариф", "план", "plans", "tariffs", "miners",
-        "кошелек", "кошелёк", "wallet", "billetera",
-        "пригласить", "заработать", "invite", "earn", "invitar", "ganar",
-        "партнер", "партнёр", "реферал", "referral", "afiliado",
-        "профиль", "кабинет", "profile", "dashboard",
-        "контракт", "contracts", "contratos",
-        "баланс", "balance", "saldo",
-        "справка", "faq", "help", "ayuda",
-        "поддержк", "support", "soporte",
-        "язык", "language", "idioma",
-        "управление", "admin", "перезапуск", "restart", "отмена", "cancel"
-    )
-    return any(k in lower for k in keywords)
+    if "\n" in t or len(t.split()) > 5:
+        return False
+    return t.lower() in _EXACT_MENU_BUTTONS
 
 
 async def dispatch_menu_action(message, state=None) -> bool:
     """If user clicked a menu button while inside an FSM state, clear state and dispatch to handler."""
+    if not message.text or not is_menu_command_or_button(message.text):
+        return False
     if state:
         await state.clear()
-    t = (message.text or "").strip().lower()
+    t = message.text.strip().lower()
 
     if any(k in t for k in ["пригласить", "заработать", "invite", "earn", "invitar", "ganar", "партнер", "партнёр", "реферал", "referral", "afiliado"]):
         from bot.handlers.referral import show_referral_program

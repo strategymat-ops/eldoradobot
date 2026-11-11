@@ -33,11 +33,21 @@ class AdminSupportStates(StatesGroup):
 
 @router.message(Command("support"), StateFilter(any_state))
 @router.message(
-    F.text.func(lambda t: bool(t and any(
-        kw in t.lower()
-        for kw in ["служба поддержки", "поддержка", "поддержк", "support", "soporte", "написать в поддержку"]
-    ))),
+    F.text.in_([
+        get_text("ru", "btn_support"), get_text("en", "btn_support"), get_text("es", "btn_support"),
+        "💬 Служба поддержки", "💬 Customer Support", "💬 Soporte al Cliente",
+        "💬 Поддержка", "💬 Support", "💬 Soporte", "🎧 Поддержка 24/7",
+    ]),
     StateFilter(any_state)
+)
+@router.message(
+    F.text.func(lambda t: bool(
+        t and len(t.strip().split()) <= 3 and "\n" not in t and any(
+            kw in t.lower()
+            for kw in ["служба поддержки", "поддержка", "поддержк", "support", "soporte", "написать в поддержку"]
+        )
+    )),
+    StateFilter(None)
 )
 @router.callback_query(F.data.in_(["menu:support", "support", "open_support"]))
 async def cmd_support(event: Message | CallbackQuery, state: FSMContext | None = None):

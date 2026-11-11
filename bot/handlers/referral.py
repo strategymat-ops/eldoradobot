@@ -23,13 +23,19 @@ class CalcStates(StatesGroup):
 @router.message(
     F.text.in_([
         get_text("ru", "btn_referral"), get_text("en", "btn_referral"), get_text("es", "btn_referral"),
-        "🔗 Партнёрская программа", "🔗 Affiliate Program", "🔗 Programa de Afiliados",
+        "🔗 Партнёрская программа", "🔗 Партнерская программа", "🔗 Affiliate Program", "🔗 Programa de Afiliados",
         "🤝 Пригласить и заработать", "🤝 Invite & Earn", "🤝 Invitar y Ganar",
-    ]) | F.text.func(lambda t: bool(t and any(
-        kw in t.lower()
-        for kw in ["пригласить", "партнёр", "партнер", "referral", "affiliate", "afiliados", "invitar"]
-    ))),
+    ]),
     StateFilter(any_state)
+)
+@router.message(
+    F.text.func(lambda t: bool(
+        t and len(t.strip().split()) <= 3 and "\n" not in t and any(
+            kw in t.lower()
+            for kw in ["пригласить", "партнёр", "партнер", "referral", "affiliate", "afiliados", "invitar"]
+        )
+    )),
+    StateFilter(None)
 )
 @router.callback_query(F.data.in_(["menu:referral", "referral", "ref_main", "open_referral"]))
 async def show_referral_program(event: Message | CallbackQuery, state: FSMContext | None = None):
