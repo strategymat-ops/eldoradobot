@@ -176,7 +176,7 @@ def _referral_admin_text(settings: dict) -> str:
     )
 
 
-@router.message(F.text.in_([get_text("ru", "btn_admin"), get_text("en", "btn_admin"), get_text("es", "btn_admin")]), StateFilter(any_state))
+@router.message(F.text.in_([get_text("ru", "btn_admin"), get_text("en", "btn_admin"), get_text("it", "btn_admin")]), StateFilter(any_state))
 async def show_admin_panel(message: Message, state: FSMContext | None = None):
     if state:
         await state.clear()
@@ -418,8 +418,8 @@ async def admin_pkg_add_start(callback: CallbackQuery, state: FSMContext):
         return
     await state.set_state(PackageAddStates.waiting_name)
     await callback.message.answer(
-        "➕ <b>Создание нового тарифа El Dorado</b>\n\n"
-        "<b>Шаг 1/6.</b> Введите название тарифа с эмодзи (например: <code>⚔️ El Conquistador</code>):\n\n"
+        "➕ <b>Создание новой римской монеты (тарифа)</b>\n\n"
+        "<b>Шаг 1/6.</b> Введите название монеты с эмодзи (например: <code>🏛️ Denarius</code>):\n\n"
         "Для отмены отправьте /cancel",
         parse_mode="HTML"
     )
@@ -768,7 +768,7 @@ async def admin_accrue_rewards(callback: CallbackQuery):
 
 def format_payout_receipt(item: dict, run_id: int, lang: str = "ru") -> str:
     """Generate a high-end digital receipt for dividend payouts with cryptographic signature."""
-    raw_hash = f"ELDORADO-RECEIPT-{run_id}-{item.get('id', 0)}-{item.get('telegram_id', 0)}-{item.get('amount', 0)}"
+    raw_hash = f"ROMANUM-RECEIPT-{run_id}-{item.get('id', 0)}-{item.get('telegram_id', 0)}-{item.get('amount', 0)}"
     tx_hash = "0x" + hashlib.sha256(raw_hash.encode()).hexdigest()[:40]
     now_str = datetime.utcnow().strftime("%d.%m.%Y, %H:%M:%S")
     name = html_escape(item.get("full_name") or "Инвестор")
@@ -781,7 +781,7 @@ def format_payout_receipt(item: dict, run_id: int, lang: str = "ru") -> str:
         return (
             "🧾 <b>OFFICIAL DIVIDEND PAYOUT RECEIPT</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            "🏛 <b>Issuer:</b> <i>El Dorado CryptoFarm Ltd.</i>\n"
+            "🏛 <b>Issuer:</b> <i>Imperium Romanum Ltd. (Zecca di Roma)</i>\n"
             "⚡ <b>Status:</b> <b>SUCCESSFULLY PAID ✅</b>\n"
             f"🆔 <b>Receipt Reference:</b> <code>#PAY-{run_id}-{item_id}</code>\n"
             f"🗓 <b>Date & Time:</b> <code>{now_str} UTC</code>\n"
@@ -795,43 +795,43 @@ def format_payout_receipt(item: dict, run_id: int, lang: str = "ru") -> str:
             "💰 <b>NET PAYOUT AMOUNT:</b>\n"
             f"   💎 <b>+{amount:,.2f} USDT</b>\n\n"
             "📊 <b>Payment Purpose:</b>\n"
-            "   <i>Daily Cloud Farming Yield (15% APY)</i>\n"
+            "   <i>Daily Roman Coin Mining Yield (15% APY)</i>\n"
             "🔒 <b>Gateway Digital Signature:</b>\n"
             f"   <code>{tx_hash}</code>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             "✨ <i>Funds have been dispatched to your linked wallet. Blockchain confirmations typically take 1 to 15 minutes.</i>\n\n"
-            "👑 <i>El Dorado — The Golden Crypto Empire.</i>"
+            "🏛 <i>Imperium Romanum — Aeterna Pax et Divitiae.</i>"
         )
-    elif lang == "es":
+    elif lang == "it":
         return (
-            "🧾 <b>COMPROBANTE ELECTRÓNICO DE PAGO</b>\n"
+            "🧾 <b>RICEVUTA ELETTRONICA DI PAGAMENTO DIVIDENDI</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            "🏛 <b>Emisor:</b> <i>El Dorado CryptoFarm Ltd.</i>\n"
-            "⚡ <b>Estado:</b> <b>PAGADO CON ÉXITO ✅</b>\n"
-            f"🆔 <b>Referencia de Pago:</b> <code>#PAY-{run_id}-{item_id}</code>\n"
-            f"🗓 <b>Fecha y Hora:</b> <code>{now_str} UTC</code>\n"
+            "🏛 <b>Emittente:</b> <i>Imperium Romanum Ltd. (Zecca di Roma)</i>\n"
+            "⚡ <b>Stato:</b> <b>PAGATO CON SUCCESSO ✅</b>\n"
+            f"🆔 <b>Riferimento Pagamento:</b> <code>#PAY-{run_id}-{item_id}</code>\n"
+            f"🗓 <b>Data e Ora:</b> <code>{now_str} UTC</code>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"👤 <b>Beneficiario:</b> <b>{name}</b>\n"
-            f"🆔 <b>ID de Inversor:</b> <code>#{user_id}</code>\n"
-            "💳 <b>Billetera de Cobro:</b>\n"
+            f"🆔 <b>ID Investitore:</b> <code>#{user_id}</code>\n"
+            "💳 <b>Portafoglio di Accredito:</b>\n"
             f"<code>{wallet}</code>\n"
-            "🌐 <b>Red de Pago:</b> <b>USDT (BEP-20 / BNB Chain)</b>\n"
+            "🌐 <b>Rete di Pagamento:</b> <b>USDT (BEP-20 / BNB Chain)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            "💰 <b>IMPORTE DE COBRO:</b>\n"
+            "💰 <b>IMPORTO ACCREDITATO:</b>\n"
             f"   💎 <b>+{amount:,.2f} USDT</b>\n\n"
-            "📊 <b>Concepto de Pago:</b>\n"
-            "   <i>Rendimiento diario de contratos de farming (15% APY)</i>\n"
-            "🔒 <b>Firma Digital:</b>\n"
+            "📊 <b>Causale di Pagamento:</b>\n"
+            "   <i>Rendimento giornaliero monete imperiali (15% APY)</i>\n"
+            "🔒 <b>Firma Digitale del Gateway:</b>\n"
             f"   <code>{tx_hash}</code>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            "✨ <i>Los fondos han sido transferidos a tu billetera vinculada. La confirmación en la red toma entre 1 y 15 minutos.</i>\n\n"
-            "👑 <i>El Dorado — Tu Imperio Cripto Español.</i>"
+            "✨ <i>I fondi sono stati inviati al tuo portafoglio collegato. Le conferme sulla blockchain richiedono da 1 a 15 minuti.</i>\n\n"
+            "🏛 <i>Imperium Romanum — L'Impero delle Monete Romane.</i>"
         )
     else:  # ru
         return (
             "🧾 <b>ЭЛЕКТРОННЫЙ ФИСКАЛЬНЫЙ ЧЕК ВЫПЛАТЫ</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            "🏛 <b>Эмитент:</b> <i>El Dorado CryptoFarm Ltd.</i>\n"
+            "🏛 <b>Эмитент:</b> <i>Imperium Romanum Ltd. (Zecca di Roma)</i>\n"
             "⚡ <b>Статус:</b> <b>ВЫПЛАЧЕНО УСПЕШНО ✅</b>\n"
             f"🆔 <b>Транзакция выплаты:</b> <code>#PAY-{run_id}-{item_id}</code>\n"
             f"🗓 <b>Дата и время:</b> <code>{now_str} UTC</code>\n"
@@ -845,12 +845,12 @@ def format_payout_receipt(item: dict, run_id: int, lang: str = "ru") -> str:
             "💰 <b>СУММА НАЧИСЛЕНИЯ:</b>\n"
             f"   💎 <b>+{amount:,.2f} USDT</b>\n\n"
             "📊 <b>Назначение платежа:</b>\n"
-            "   <i>Ежедневный доход от фарминг-контрактов (15% APY)</i>\n"
+            "   <i>Ежедневный доход от монет Рима (15% APY)</i>\n"
             "🔒 <b>Цифровая подпись шлюза:</b>\n"
             f"   <code>{tx_hash}</code>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             "✨ <i>Средства отправлены на ваш личный кошелек. Время подтверждения в блокчейне составляет от 1 до 15 минут в зависимости от загрузки сети.</i>\n\n"
-            "👑 <i>El Dorado — Ваша надежная крипто-империя.</i>"
+            "🏛 <i>Imperium Romanum — Величие Рима и вечные дивиденды.</i>"
         )
 
 
@@ -1472,7 +1472,7 @@ async def admin_broadcast_start(callback: CallbackQuery, state: FSMContext):
         return
     await state.set_state(BroadcastStates.waiting_message)
     await callback.message.answer(
-        "📢 <b>Массовая рассылка El Dorado</b>\n\n"
+        "📢 <b>Массовая рассылка Imperium Romanum</b>\n\n"
         "Отправьте сообщение для рассылки всем пользователям.\n"
         "Поддерживаются: <b>текст, фото с описанием, видео, документы, анимации</b>.\n\n"
         "Для отмены отправьте /cancel",
@@ -1699,7 +1699,7 @@ async def admin_remind_missing_wallets_handler(callback: CallbackQuery, bot: Bot
                 msg = {
                     "ru": f"⚠️ <b>Уважаемый инвестор!</b>\n\nНа вашем балансе накопилось <b>{it['balance']:,.2f} USDT</b>, готовых к выплате.\n\nПожалуйста, укажите ваш USDT кошелек в профиле («Личный кабинет» ➔ «💳 Кошелек выплат»), чтобы мы могли отправить вам начисления!",
                     "en": f"⚠️ <b>Dear Investor!</b>\n\nYou have <b>{it['balance']:,.2f} USDT</b> ready for payout on your balance.\n\nPlease link your USDT payout wallet in your dashboard so we can send your dividends!",
-                    "es": f"⚠️ <b>¡Estimado Inversor!</b>\n\nTienes <b>{it['balance']:,.2f} USDT</b> listos para cobro.\n\n¡Por favor vincula tu billetera USDT en tu panel para enviarte tus dividendos!",
+                    "it": f"⚠️ <b>Gentile Investitore!</b>\n\nHai <b>{it['balance']:,.2f} USDT</b> pronti per il payout sul tuo saldo.\n\nPer favore collega il tuo portafoglio USDT nel profilo («Profilo» ➔ «💳 Portafoglio Payout») per ricevere i tuoi dividendi!",
                 }.get(lang, "Пожалуйста, привяжите ваш кошелек для выплат!")
                 await bot.send_message(it["telegram_id"], msg, parse_mode="HTML")
                 count += 1
@@ -1776,7 +1776,7 @@ async def admin_export_backup_handler(callback: CallbackQuery):
         backup = await export_database(DATABASE_URL)
         json_bytes = json.dumps(backup, ensure_ascii=False, indent=2, cls=JSONDateTimeEncoder).encode("utf-8")
         now_str = datetime.utcnow().strftime("%Y%m%d_%H%M")
-        file = BufferedInputFile(json_bytes, filename=f"backup_eldorado_{now_str}.json")
+        file = BufferedInputFile(json_bytes, filename=f"backup_imperium_romanum_{now_str}.json")
 
         total_users = len(backup.get("tables", {}).get("users", []))
         total_purchases = len(backup.get("tables", {}).get("purchases", []))
@@ -1784,7 +1784,7 @@ async def admin_export_backup_handler(callback: CallbackQuery):
         await callback.message.answer_document(
             document=file,
             caption=(
-                f"💾 <b>Полный бэкап базы данных El Dorado</b>\n\n"
+                f"💾 <b>Полный бэкап базы данных Imperium Romanum</b>\n\n"
                 f"<blockquote>👥 Пользователей: <b>{total_users}</b>\n"
                 f"📦 Контрактов: <b>{total_purchases}</b>\n"
                 f"📅 Дата: <b>{now_str} UTC</b></blockquote>\n\n"
@@ -1808,7 +1808,7 @@ async def admin_import_backup_prompt_handler(callback: CallbackQuery, state: FSM
     await state.set_state(BackupImportStates.waiting_file)
     await callback.message.edit_text(
         "📤 <b>Восстановление базы данных из бэкапа</b>\n\n"
-        "Отправьте мне JSON-файл резервной копии (например: <code>backup_eldorado_*.json</code>), "
+        "Отправьте мне JSON-файл резервной копии (например: <code>backup_imperium_romanum_*.json</code>), "
         "который вы сохранили ранее через кнопку «💾 Скачать бэкап базы».\n\n"
         "✨ <b>Полная автоматизация без терминала:</b>\n"
         "├─ База данных обновится прямо через Telegram\n"

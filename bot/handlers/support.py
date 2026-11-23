@@ -34,9 +34,9 @@ class AdminSupportStates(StatesGroup):
 @router.message(Command("support"), StateFilter(any_state))
 @router.message(
     F.text.in_([
-        get_text("ru", "btn_support"), get_text("en", "btn_support"), get_text("es", "btn_support"),
-        "💬 Служба поддержки", "💬 Customer Support", "💬 Soporte al Cliente",
-        "💬 Поддержка", "💬 Support", "💬 Soporte", "🎧 Поддержка 24/7",
+        get_text("ru", "btn_support"), get_text("en", "btn_support"), get_text("it", "btn_support"),
+        "💬 Служба поддержки", "💬 Customer Support", "💬 Supporto Clienti",
+        "💬 Поддержка", "💬 Support", "💬 Supporto", "🎧 Поддержка 24/7",
     ]),
     StateFilter(any_state)
 )
@@ -44,7 +44,7 @@ class AdminSupportStates(StatesGroup):
     F.text.func(lambda t: bool(
         t and len(t.strip().split()) <= 3 and "\n" not in t and any(
             kw in t.lower()
-            for kw in ["служба поддержки", "поддержка", "поддержк", "support", "soporte", "написать в поддержку"]
+            for kw in ["служба поддержки", "поддержка", "поддержк", "support", "soporte", "supporto", "написать в поддержку"]
         )
     )),
     StateFilter(None)
@@ -285,12 +285,12 @@ async def user_close_ticket_handler(callback: CallbackQuery):
     display_id = format_display_id(ticket_id, 19350)
     try:
         await callback.message.edit_text(
-            f"✅ <b>Обращение #{display_id} закрыто.</b>\nСпасибо за обращение в поддержку El Dorado!",
+            f"✅ <b>Обращение #{display_id} закрыто.</b>\nСпасибо за обращение в поддержку Imperium Romanum!",
             parse_mode="HTML"
         )
     except Exception:
         await callback.message.answer(
-            f"✅ <b>Обращение #{display_id} закрыто.</b>\nСпасибо за обращение в поддержку El Dorado!",
+            f"✅ <b>Обращение #{display_id} закрыто.</b>\nСпасибо за обращение в поддержку Imperium Romanum!",
             parse_mode="HTML"
         )
     await callback.answer("Тикет закрыт")
@@ -351,9 +351,9 @@ async def admin_reply_ticket_send(message: Message, state: FSMContext):
 
     display_id = format_display_id(ticket_id, 19350)
     header_map = {
-        "ru": f"🎧 <b>Ответ службы поддержки El Dorado</b> (Обращение #{display_id})\n\n",
-        "en": f"🎧 <b>El Dorado Customer Support Reply</b> (Ticket #{display_id})\n\n",
-        "es": f"🎧 <b>Respuesta del Soporte El Dorado</b> (Solicitud #{display_id})\n\n",
+        "ru": f"🎧 <b>Ответ службы поддержки Imperium Romanum</b> (Обращение #{display_id})\n\n",
+        "en": f"🎧 <b>Imperium Romanum Customer Support Reply</b> (Ticket #{display_id})\n\n",
+        "it": f"🎧 <b>Risposta del Supporto Imperium Romanum</b> (Richiesta #{display_id})\n\n",
     }
     user_msg = header_map.get(user_lang, header_map["ru"]) + html_escape(saved_text)
 

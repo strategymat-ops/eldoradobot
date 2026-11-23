@@ -24,17 +24,17 @@ def _wallet_label(user: dict, lang: str) -> str:
     return {
         "ru": "⚠️ Не привязан (нажмите кнопку ниже)",
         "en": "⚠️ Not linked (click button below)",
-        "es": "⚠️ No vinculado (presiona el botón abajo)",
+        "it": "⚠️ Non collegato (premi il pulsante sotto)",
     }.get(lang, "⚠️ Не привязан")
 
 
 def _active_packages_text(active_packages: list[dict], lang: str) -> str:
     if not active_packages:
         return {
-            "ru": "  <i>Нет активных контрактов. Откройте «🖥 Тарифы» для покупки.</i>\n",
-            "en": "  <i>No active contracts. Open «🖥 Tariffs» to purchase.</i>\n",
-            "es": "  <i>Sin contratos activos. Visita «🖥 Planes» para comprar.</i>\n",
-        }.get(lang, "  <i>Нет активных контрактов</i>\n")
+            "ru": "  <i>Нет активных монет. Откройте «🏛 Монеты Рима» для покупки.</i>\n",
+            "en": "  <i>No active coins. Open «🏛 Roman Coins» to purchase.</i>\n",
+            "it": "  <i>Nessuna moneta attiva. Apri «🏛 Monete di Roma» per acquistare.</i>\n",
+        }.get(lang, "  <i>Нет активных монет</i>\n")
 
     text = ""
     for item in active_packages:
@@ -43,7 +43,7 @@ def _active_packages_text(active_packages: list[dict], lang: str) -> str:
         duration_label = {
             "ru": "⏱ Срок: <b>♾ Бессрочно (пожизненный доход)</b>",
             "en": "⏱ Term: <b>♾ Lifetime (perpetual yield)</b>",
-            "es": "⏱ Duración: <b>♾ Ilimitado (de por vida)</b>",
+            "it": "⏱ Durata: <b>♾ Illimitato (rendita a vita)</b>",
         }.get(lang, "⏱ Срок: <b>♾ Бессрочно</b>")
         text += (
             f"  {item['package_emoji']} <b>{item['package_name']}</b>\n"
@@ -56,7 +56,7 @@ def _active_packages_text(active_packages: list[dict], lang: str) -> str:
 
 
 @router.message(Command("profile", "dashboard", "cabinet"), StateFilter(any_state))
-@router.message(F.text.in_([get_text("ru", "btn_profile"), get_text("en", "btn_profile"), get_text("es", "btn_profile")]), StateFilter(any_state))
+@router.message(F.text.in_([get_text("ru", "btn_profile"), get_text("en", "btn_profile"), get_text("it", "btn_profile")]), StateFilter(any_state))
 async def show_profile(event: Message | CallbackQuery, state: FSMContext | None = None):
     if state:
         await state.clear()
@@ -76,13 +76,13 @@ async def show_profile(event: Message | CallbackQuery, state: FSMContext | None 
     spent = float(user.get("total_spent") or 0)
 
     if spent >= 250000:
-        tier = "👑 Gran Rey de El Dorado"
+        tier = "👑 Imperator Caesar Augustus"
     elif spent >= 100000:
-        tier = "🥇 Conquistador Imperial"
+        tier = "🏛️ Senator Romanus"
     elif spent >= 50000:
-        tier = "🥈 Caballero de Oro"
+        tier = "⚔️ Legatus Legionis"
     else:
-        tier = "🥉 Hidalgo Inversor"
+        tier = "🛡️ Legionarius Romanus"
 
     user_name_with_tier = f"{html_escape(user['full_name'])} [{tier}]"
 
@@ -104,7 +104,7 @@ async def show_profile(event: Message | CallbackQuery, state: FSMContext | None 
 
 
 @router.message(Command("wallet"), StateFilter(any_state))
-@router.message(F.text.in_([get_text("ru", "btn_wallet"), get_text("en", "btn_wallet"), get_text("es", "btn_wallet")]), StateFilter(any_state))
+@router.message(F.text.in_([get_text("ru", "btn_wallet"), get_text("en", "btn_wallet"), get_text("it", "btn_wallet")]), StateFilter(any_state))
 async def set_wallet_message(message: Message, state: FSMContext):
     await state.clear()
     user = await db.get_user(message.from_user.id)
@@ -142,7 +142,7 @@ async def receive_wallet(message: Message, state: FSMContext):
         invalid_msg = {
             "ru": "❌ Неверный формат адреса. Отправьте адрес сети 🟡 BNB Chain (BEP-20) в формате <code>0x...</code> (42 символа).",
             "en": "❌ Invalid wallet format. Send a USDT address for 🟡 BNB Chain (BEP-20) in <code>0x...</code> format (42 characters).",
-            "es": "❌ Formato de dirección no válido. Envía una dirección USDT de 🟡 BNB Chain (BEP-20) en formato <code>0x...</code> (42 caracteres).",
+            "it": "❌ Formato indirizzo non valido. Invia un indirizzo USDT su rete 🟡 BNB Chain (BEP-20) in formato <code>0x...</code> (42 caratteri).",
         }.get(lang, "Invalid wallet format")
         await message.answer(invalid_msg, parse_mode="HTML")
         return
@@ -182,7 +182,7 @@ async def receive_wallet(message: Message, state: FSMContext):
 
 
 @router.message(Command("balance"), StateFilter(any_state))
-@router.message(F.text.in_([get_text("ru", "btn_balance"), get_text("en", "btn_balance"), get_text("es", "btn_balance")]), StateFilter(any_state))
+@router.message(F.text.in_([get_text("ru", "btn_balance"), get_text("en", "btn_balance"), get_text("it", "btn_balance")]), StateFilter(any_state))
 async def show_balance(event: Message | CallbackQuery, state: FSMContext | None = None):
     if state:
         await state.clear()
@@ -224,7 +224,7 @@ async def show_balance(event: Message | CallbackQuery, state: FSMContext | None 
 
 
 @router.message(Command("contracts"), StateFilter(any_state))
-@router.message(F.text.in_([get_text("ru", "btn_contracts"), get_text("en", "btn_contracts"), get_text("es", "btn_contracts")]), StateFilter(any_state))
+@router.message(F.text.in_([get_text("ru", "btn_contracts"), get_text("en", "btn_contracts"), get_text("it", "btn_contracts")]), StateFilter(any_state))
 async def show_purchases(event: Message | CallbackQuery, state: FSMContext | None = None):
     if state:
         await state.clear()
@@ -256,7 +256,7 @@ async def show_purchases(event: Message | CallbackQuery, state: FSMContext | Non
     status_map = {
         "ru": {"pending": "⏳ Ожидает проверки", "confirmed": "✅ Активен", "rejected": "❌ Отклонен", "expired": "⏰ Истек"},
         "en": {"pending": "⏳ Pending", "confirmed": "✅ Active", "rejected": "❌ Rejected", "expired": "⏰ Expired"},
-        "es": {"pending": "⏳ En verificación", "confirmed": "✅ Activo", "rejected": "❌ Rechazado", "expired": "⏰ Expirado"},
+        "it": {"pending": "⏳ In verifica", "confirmed": "✅ Attivo", "rejected": "❌ Respinto", "expired": "⏰ Scaduto"},
     }
     text = get_text(lang, "contracts_title", wallet=wallet_str)
 
@@ -268,7 +268,7 @@ async def show_purchases(event: Message | CallbackQuery, state: FSMContext | Non
             "────────────────────\n"
             f"{purchase['package_emoji']} <b>{purchase['package_name']}</b>\n"
             f"💵 {purchase['amount']:.0f} USDT | {status}\n"
-            f"🏰 Daily reward: {daily_percent:.2f}% | Начислено: {accrued:.2f} USDT\n"
+            f"🏛️ Daily reward: {daily_percent:.2f}% | Начислено: {accrued:.2f} USDT\n"
             f"📅 {format_dt(purchase.get('created_at'))}\n"
         )
         if purchase["status"] == "confirmed":

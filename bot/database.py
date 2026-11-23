@@ -226,7 +226,7 @@ async def init_db():
             VALUES
                 ('referral_bonus_multiplier', '1.0'),
                 ('referral_join_extension_days', '30'),
-                ('referral_headline_ru', '🏰 Имперская партнерская программа')
+                ('referral_headline_ru', '🏛️ Имперская партнерская программа Рима')
             ON CONFLICT (key) DO NOTHING;
         """)
 
@@ -291,62 +291,62 @@ async def init_db():
 
 
 async def seed_packages():
-    """Upsert luxury Spanish-themed packages: 5–500 USDT, 15% daily, infinite duration, 24h auto-payout."""
+    """Upsert Roman coin packages: 5–500 USDT, 15% daily, infinite duration, 24h auto-payout."""
     packages = [
         # (name, emoji, description, price, days, features, daily_percent, referral_percent, sort_order)
         (
-            "🌹 La Rosa Andaluza",  "🌹",
-            "Ла Роса Андалуса. Стартовый пакет облачного фарминга. / La Rosa Andaluza. Entry-level cloud farming contract. / La Rosa Andaluza. Contrato inicial de farming en la nube.",
+            "🥉 Quadrans",  "🥉",
+            "Квадранс. Стартовая бронзовая монета Рима. / Quadrans. Entry-level Roman bronze coin. / Quadrans. Moneta di bronzo romana iniziale.",
             5.0, 0,
-            "💰 Контракт: 5 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 0.75 USDT\n📥 Выплаты: автоматически каждый день в течение суток\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            "💰 Монета: 5 USDT\n📈 Доходность: 15% / день\n🏛 Ежедневно: 0.75 USDT\n📥 Выплаты: автоматически каждые 24 часа\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
             15.0, 10.0,
             1
         ),
         (
-            "🗡️ El Conquistador",  "🗡️",
-            "Эль Конкистадор. Первый уровень инвестора. / El Conquistador. First investor tier. / El Conquistador. Primer nivel de inversor.",
+            "🪙 Sestertius",  "🪙",
+            "Сестерций. Базовая монета Римской республики и империи. / Sestertius. Classic coin of the Roman Empire. / Sesterzio. Moneta classica dell'Impero Romano.",
             10.0, 0,
-            "💰 Контракт: 10 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 1.50 USDT\n📥 Выплаты: автоматически каждый день в течение суток\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            "💰 Монета: 10 USDT\n📈 Доходность: 15% / день\n🏛 Ежедневно: 1.50 USDT\n📥 Выплаты: автоматически каждые 24 часа\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
             15.0, 10.0,
             2
         ),
         (
-            "💃 La Flamenca",  "💃",
-            "Ла Фламенка. Усиленный пакет пассивного дохода. / La Flamenca. Enhanced passive income package. / La Flamenca. Paquete mejorado de ingresos pasivos.",
+            "⚔️ Dupondius",  "⚔️",
+            "Дупондий. Монета римских легионеров из латуни. / Dupondius. Brass coin of the Roman legionnaires. / Dupondio. Moneta d'ottone dei legionari romani.",
             25.0, 0,
-            "💰 Контракт: 25 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 3.75 USDT\n📥 Выплаты: автоматически каждый день в течение суток\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            "💰 Монета: 25 USDT\n📈 Доходность: 15% / день\n🏛 Ежедневно: 3.75 USDT\n📥 Выплаты: автоматически каждые 24 часа\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
             15.0, 10.0,
             3
         ),
         (
-            "🐂 El Torero",  "🐂",
-            "Эль Тореро. Мощный контракт для уверенных инвесторов. / El Torero. Powerful contract for confident investors. / El Torero. Contrato potente para inversores decididos.",
+            "🏛️ Denarius",  "🏛️",
+            "Денарий. Главная серебряная монета Древнего Рима. / Denarius. Main silver currency of Ancient Rome. / Denario. Principale moneta d'argento dell'Antica Roma.",
             50.0, 0,
-            "💰 Контракт: 50 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 7.50 USDT\n📥 Выплаты: автоматически каждый день в течение суток\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            "💰 Монета: 50 USDT\n📈 Доходность: 15% / день\n🏛 Ежедневно: 7.50 USDT\n📥 Выплаты: автоматически каждые 24 часа\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
             15.0, 10.0,
             4
         ),
         (
-            "🏆 El Dorado",  "🏆",
-            "Эль Дорадо. Золотой премиальный контракт империи. / El Dorado. Golden premium empire contract. / El Dorado. Contrato dorado premium del imperio.",
+            "🦅 Antoninianus",  "🦅",
+            "Антониниан. Двойной денарий с лучевым венцом императора. / Antoninianus. Radiant double denarius of the Emperor. / Antoniniano. Radioso doppio denario dell'Imperatore.",
             100.0, 0,
-            "💰 Контракт: 100 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 15.00 USDT\n📥 Выплаты: автоматически каждый день в течение суток\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            "💰 Монета: 100 USDT\n📈 Доходность: 15% / день\n🏛 Ежедневно: 15.00 USDT\n📥 Выплаты: автоматически каждые 24 часа\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
             15.0, 10.0,
             5
         ),
         (
-            "👑 La Corona Real",  "👑",
-            "Ла Корона Реаль. Королевский VIP-контракт. / La Corona Real. Royal VIP contract. / La Corona Real. Contrato VIP Real.",
+            "👑 Aureus",  "👑",
+            "Ауреус. Тяжелая золотая монета триумфаторов и Сената. / Aureus. Heavy gold coin of triumphs and the Senate. / Aureo. Pesante moneta d'oro dei trionfi e del Senato.",
             250.0, 0,
-            "💰 Контракт: 250 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 37.50 USDT\n📥 Выплаты: автоматически каждый день в течение суток\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            "💰 Монета: 250 USDT\n📈 Доходность: 15% / день\n🏛 Ежедневно: 37.50 USDT\n📥 Выплаты: автоматически каждые 24 часа\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
             15.0, 10.0,
             6
         ),
         (
-            "☀️ Sol Invictus",  "☀️",
-            "Соль Инвиктус. Максимальный имперский контракт. / Sol Invictus. Maximum imperial contract. / Sol Invictus. Contrato imperial máximo.",
+            "☀️ Solidus",  "☀️",
+            "Солид. Несокрушимая золотая монета императоров Рима. / Solidus. Pure gold standard of Roman Emperors. / Solido. Pura moneta d'oro degli Imperatori di Roma.",
             500.0, 0,
-            "💰 Контракт: 500 USDT\n📈 Доходность: 15% / день\n🏰 Ежедневно: 75.00 USDT\n📥 Выплаты: автоматически каждый день в течение суток\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
+            "💰 Монета: 500 USDT\n📈 Доходность: 15% / день\n🏛 Ежедневно: 75.00 USDT\n📥 Выплаты: автоматически каждые 24 часа\n⏱ Срок: ♾ Бессрочно\n🎁 Реферальный бонус: 10%",
             15.0, 10.0,
             7
         ),

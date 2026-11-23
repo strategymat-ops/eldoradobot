@@ -241,13 +241,13 @@ async def main():
     try:
         from aiogram.types import BotCommand
         await bot.set_my_commands([
-            BotCommand(command="start", description="🏰 Главное меню / Main Menu"),
-            BotCommand(command="tariffs", description="🖥 Тарифные планы / Plans"),
-            BotCommand(command="wallet", description="💳 Кошелёк выплат / Payout Wallet"),
-            BotCommand(command="referral", description="🤝 Пригласить и заработать (+10%)"),
-            BotCommand(command="profile", description="👤 Личный кабинет / Dashboard"),
-            BotCommand(command="help", description="ℹ️ Справка и FAQ / Help"),
-            BotCommand(command="support", description="💬 Поддержка 24/7 / Support"),
+            BotCommand(command="start", description="🏛 Главное меню / Main Menu / Menu Principale"),
+            BotCommand(command="tariffs", description="🪙 Монеты Рима / Roman Coins / Monete di Roma"),
+            BotCommand(command="wallet", description="💳 Кошелёк выплат / Payout Wallet / Portafoglio"),
+            BotCommand(command="referral", description="🤝 Партнёрская программа / Affiliate (+10%)"),
+            BotCommand(command="profile", description="👤 Личный кабинет / Dashboard / Profilo"),
+            BotCommand(command="help", description="ℹ️ Справка и FAQ / Help / Guida"),
+            BotCommand(command="support", description="💬 Поддержка 24/7 / Support / Supporto"),
         ])
     except Exception as e:
         logger.warning("Could not set bot commands: %s", e)

@@ -94,16 +94,22 @@ def format_display_id(raw_id: int | None, offset: int | str = 14250) -> int | st
 
 _EXACT_MENU_BUTTONS = {
     # Russian
-    "🖥 тарифы", "💳 кошелек выплат", "👤 кабинет", "🤝 пригласить и заработать",
+    "🏛 монеты рима", "🖥 тарифы", "💳 кошелек выплат", "👤 кабинет", "🤝 пригласить и заработать",
     "📊 активные контракты", "💵 баланс (usdt)", "ℹ️ справка и faq", "💬 служба поддержки",
     "⚙️ управление", "🌐 язык / language", "🔄 перезапуск", "отмена", "cancel",
-    "тарифы", "кошелек", "кошелёк", "кабинет", "профиль", "рефералы", "партнерка",
+    "монеты", "тарифы", "кошелек", "кошелёк", "кабинет", "профиль", "рефералы", "партнерка",
     "партнёрка", "поддержка", "справка", "баланс", "контракты",
     # English
-    "🖥 tariffs", "💳 payout wallet", "👤 dashboard", "🤝 invite & earn",
+    "🏛 roman coins", "🖥 tariffs", "💳 payout wallet", "👤 dashboard", "🤝 invite & earn",
     "📊 active contracts", "💵 balance (usdt)", "ℹ️ help & faq", "💬 customer support",
     "⚙️ management", "🌐 language", "🔄 restart",
-    # Spanish
+    "coins",
+    # Italian
+    "🏛 monete di roma", "🖥 tariffe", "💳 portafoglio payout", "👤 mio profilo", "🤝 invita e guadagna",
+    "📊 contratti attivi", "💵 saldo (usdt)", "ℹ️ guida & faq", "💬 supporto clienti",
+    "⚙️ gestione", "🌐 lingua / language", "🔄 riavvia", "annulla",
+    "monete", "portafoglio", "profilo", "guida", "supporto", "contratti",
+    # Spanish (backwards compatibility)
     "🖥 planes", "💳 billetera de cobro", "👤 mi panel", "🤝 invitar y ganar",
     "📊 contratos activos", "💵 saldo (usdt)", "ℹ️ ayuda & faq", "💬 soporte al cliente",
     "⚙️ gestión", "🌐 idioma / language", "🔄 reiniciar",
@@ -132,19 +138,19 @@ async def dispatch_menu_action(message, state=None) -> bool:
         await state.clear()
     t = message.text.strip().lower()
 
-    if any(k in t for k in ["пригласить", "заработать", "invite", "earn", "invitar", "ganar", "партнер", "партнёр", "реферал", "referral", "afiliado"]):
+    if any(k in t for k in ["пригласить", "заработать", "invite", "earn", "invitar", "ganar", "invita", "guadagna", "партнер", "партнёр", "реферал", "referral", "afiliado", "affiliazione"]):
         from bot.handlers.referral import show_referral_program
         await show_referral_program(message, state)
         return True
-    elif any(k in t for k in ["тариф", "план", "plans", "tariffs", "miners"]):
+    elif any(k in t for k in ["монет", "monet", "coins", "тариф", "план", "plans", "tariffs", "tariffe", "miners"]):
         from bot.handlers.packages import show_packages
         await show_packages(message, state)
         return True
-    elif any(k in t for k in ["профиль", "кабинет", "profile", "dashboard"]):
+    elif any(k in t for k in ["профиль", "кабинет", "profile", "dashboard", "mio profilo"]):
         from bot.handlers.profile import show_profile
         await show_profile(message, state)
         return True
-    elif any(k in t for k in ["контракт", "contracts", "contratos"]):
+    elif any(k in t for k in ["контракт", "contracts", "contratos", "contratti"]):
         from bot.handlers.profile import show_purchases
         await show_purchases(message, state)
         return True
@@ -152,23 +158,23 @@ async def dispatch_menu_action(message, state=None) -> bool:
         from bot.handlers.profile import show_balance
         await show_balance(message, state)
         return True
-    elif any(k in t for k in ["кошелек", "кошелёк", "wallet", "billetera"]):
+    elif any(k in t for k in ["кошелек", "кошелёк", "wallet", "billetera", "portafoglio"]):
         from bot.handlers.profile import set_wallet_message
         await set_wallet_message(message, state)
         return True
-    elif any(k in t for k in ["поддержк", "support", "soporte"]):
+    elif any(k in t for k in ["поддержк", "support", "soporte", "supporto"]):
         from bot.handlers.support import cmd_support
         await cmd_support(message, state)
         return True
-    elif any(k in t for k in ["справка", "faq", "help", "ayuda"]):
+    elif any(k in t for k in ["справка", "faq", "help", "ayuda", "guida"]):
         from bot.handlers.start import cmd_help
         await cmd_help(message, state)
         return True
-    elif any(k in t for k in ["язык", "language", "idioma"]):
+    elif any(k in t for k in ["язык", "language", "idioma", "lingua"]):
         from bot.handlers.start import cmd_lang
         await cmd_lang(message, state)
         return True
-    elif any(k in t for k in ["/start", "перезапуск", "restart"]):
+    elif any(k in t for k in ["/start", "перезапуск", "restart", "riavvia", "reiniciar"]):
         from bot.handlers.start import cmd_start
         await cmd_start(message, state)
         return True

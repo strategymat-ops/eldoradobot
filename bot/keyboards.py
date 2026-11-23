@@ -74,7 +74,7 @@ def lang_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🇷🇺 Русский", callback_data="lang:ru")],
         [InlineKeyboardButton(text="🇬🇧 English", callback_data="lang:en")],
-        [InlineKeyboardButton(text="🇪🇸 Español", callback_data="lang:es")],
+        [InlineKeyboardButton(text="🇮🇹 Italiano", callback_data="lang:it")],
     ])
 
 def profile_kb(lang: str = "ru") -> InlineKeyboardMarkup:
@@ -82,12 +82,12 @@ def profile_kb(lang: str = "ru") -> InlineKeyboardMarkup:
     set_wallet_btn = {
         "ru": "💳 Указать кошелек для выплат",
         "en": "💳 Set Payout Wallet",
-        "es": "💳 Configurar Billetera de Cobro",
+        "it": "💳 Imposta Portafoglio Payout",
     }.get(lang, "💳 Указать кошелек для выплат")
     ref_btn = {
         "ru": "🤝 Пригласить друзей (+10%)",
         "en": "🤝 Invite Friends (+10%)",
-        "es": "🤝 Invitar Amigos (+10%)",
+        "it": "🤝 Invita Amici (+10%)",
     }.get(lang, "🤝 Пригласить друзей (+10%)")
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=set_wallet_btn, callback_data="profile:set_wallet")],
@@ -101,17 +101,17 @@ def balance_kb(lang: str = "ru") -> InlineKeyboardMarkup:
     ref_btn = {
         "ru": "🤝 Пригласить друзей и заработать (+10%)",
         "en": "🤝 Invite Friends & Earn (+10%)",
-        "es": "🤝 Invitar Amigos y Ganar (+10%)",
+        "it": "🤝 Invita Amici e Guadagna (+10%)",
     }.get(lang, "🤝 Пригласить друзей (+10%)")
     wallet_btn = {
         "ru": "💳 Изменить кошелек выплат",
         "en": "💳 Change Payout Wallet",
-        "es": "💳 Cambiar Billetera de Cobro",
+        "it": "💳 Cambia Portafoglio Payout",
     }.get(lang, "💳 Изменить кошелек выплат")
     tariffs_btn = {
         "ru": "🖥 Тарифы (активировать)",
         "en": "🖥 Tariffs (activate)",
-        "es": "🖥 Planes (activar)",
+        "it": "🖥 Tariffe (attiva)",
     }.get(lang, "🖥 Тарифы")
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=ref_btn, callback_data="menu:referral")],
@@ -125,17 +125,17 @@ def contracts_kb(lang: str = "ru") -> InlineKeyboardMarkup:
     ref_btn = {
         "ru": "🤝 Пригласить друзей и заработать (+10%)",
         "en": "🤝 Invite Friends & Earn (+10%)",
-        "es": "🤝 Invitar Amigos y Ganar (+10%)",
+        "it": "🤝 Invita Amici e Guadagna (+10%)",
     }.get(lang, "🤝 Пригласить друзей (+10%)")
     wallet_btn = {
         "ru": "💳 Указать / изменить кошелек",
         "en": "💳 Set / Change Payout Wallet",
-        "es": "💳 Configurar Billetera de Cobro",
+        "it": "💳 Imposta / Cambia Portafoglio",
     }.get(lang, "💳 Кошелек выплат")
     tariffs_btn = {
         "ru": "🖥 Открыть тарифы",
         "en": "🖥 Open Tariffs",
-        "es": "🖥 Abrir Planes",
+        "it": "🖥 Apri Tariffe",
     }.get(lang, "🖥 Тарифы")
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=ref_btn, callback_data="menu:referral")],
@@ -160,7 +160,7 @@ def packages_list_kb(packages: list[dict], lang: str = "ru") -> InlineKeyboardMa
     ref_btn_text = {
         "ru": "🤝 Пригласить друзей и заработать (+10%)",
         "en": "🤝 Invite Friends & Earn (+10%)",
-        "es": "🤝 Invitar Amigos y Ganar (+10%)",
+        "it": "🤝 Invita Amici e Guadagna (+10%)",
     }.get(lang, "🤝 Пригласить друзей и заработать (+10%)")
     buttons.append([InlineKeyboardButton(text=ref_btn_text, callback_data="menu:referral")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
@@ -170,7 +170,7 @@ def package_detail_kb(package_id: int, lang: str = "ru", has_wallet: bool = True
     calc_text = {
         "ru": "🧮 Калькулятор прибыли",
         "en": "🧮 Profit Calculator",
-        "es": "🧮 Calculadora de Ganancias",
+        "it": "🧮 Calcolatore di Profitto",
     }.get(lang, "🧮 Калькулятор прибыли")
     if not has_wallet:
         buttons = [
@@ -468,7 +468,7 @@ def support_cancel_kb(lang: str = "ru") -> InlineKeyboardMarkup:
     cancel_text = {
         "ru": "❌ Отменить обращение",
         "en": "❌ Cancel Inquiry",
-        "es": "❌ Cancelar Solicitud",
+        "it": "❌ Annulla Richiesta",
     }.get(lang, "❌ Отменить обращение")
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=cancel_text, callback_data="support_cancel")],
@@ -479,7 +479,7 @@ def user_ticket_status_kb(ticket_id: int, lang: str = "ru") -> InlineKeyboardMar
     add_text = {
         "ru": "💬 Дополнить сообщение",
         "en": "💬 Add Details",
-        "es": "💬 Añadir Detalles",
+        "it": "💬 Aggiungi Dettagli",
     }.get(lang, "💬 Дополнить сообщение")
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=add_text, callback_data=f"user_reply_ticket:{ticket_id}")],
@@ -490,12 +490,12 @@ def user_ticket_reply_kb(ticket_id: int, lang: str = "ru") -> InlineKeyboardMark
     reply_text = {
         "ru": "💬 Ответить поддержке",
         "en": "💬 Reply to Support",
-        "es": "💬 Responder al Soporte",
+        "it": "💬 Rispondi al Supporto",
     }.get(lang, "💬 Ответить поддержке")
     resolved_text = {
         "ru": "✅ Вопрос решён (Закрыть)",
         "en": "✅ Resolved (Close)",
-        "es": "✅ Resuelto (Cerrar)",
+        "it": "✅ Risolto (Chiudi)",
     }.get(lang, "✅ Вопрос решён (Закрыть)")
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=reply_text, callback_data=f"user_reply_ticket:{ticket_id}")],
@@ -511,9 +511,9 @@ def referral_kb(bot_username: str, referral_code: str, lang: str = "ru") -> Inli
     import urllib.parse
     ref_link = f"https://t.me/{bot_username}?start=ref_{referral_code}"
     share_texts = {
-        "ru": "🏰 El Dorado CryptoFarm — пассивный доход 15% ежедневно с автоматическими выплатами USDT! Присоединяйся по ссылке:",
-        "en": "🏰 El Dorado CryptoFarm — 15% daily passive income with automatic USDT payouts! Join via link:",
-        "es": "🏰 El Dorado CryptoFarm — ¡15% de beneficio diario con pagos automáticos en USDT! Únete mediante el enlace:",
+        "ru": "🏛️ Imperium Romanum — пассивный доход 15% ежедневно с автоматическими выплатами USDT! Присоединяйся по ссылке:",
+        "en": "🏛️ Imperium Romanum — 15% daily passive income with automatic USDT payouts! Join via link:",
+        "it": "🏛️ Imperium Romanum — 15% di profitto giornaliero con pagamenti automatici USDT! Unisciti tramite il link:",
     }
     share_text = share_texts.get(lang, share_texts["ru"])
     share_url = f"https://t.me/share/url?url={urllib.parse.quote(ref_link)}&text={urllib.parse.quote(share_text)}"
@@ -521,19 +521,19 @@ def referral_kb(bot_username: str, referral_code: str, lang: str = "ru") -> Inli
     share_btn = {
         "ru": "🚀 Поделиться с друзьями",
         "en": "🚀 Share with Friends",
-        "es": "🚀 Compartir con Amigos",
+        "it": "🚀 Condividi con Amici",
     }.get(lang, "🚀 Поделиться с друзьями")
 
     calc_btn = {
         "ru": "🧮 Калькулятор дохода (+10%)",
         "en": "🧮 Profit Calculator (+10%)",
-        "es": "🧮 Calculadora de Ganancias (+10%)",
+        "it": "🧮 Calcolatore di Guadagno (+10%)",
     }.get(lang, "🧮 Калькулятор дохода (+10%)")
 
     my_refs_btn = {
         "ru": "👥 Мои рефералы",
         "en": "👥 My Referrals",
-        "es": "👥 Mis Referidos",
+        "it": "👥 I Miei Referral",
     }.get(lang, "👥 Мои рефералы")
 
     return InlineKeyboardMarkup(inline_keyboard=[

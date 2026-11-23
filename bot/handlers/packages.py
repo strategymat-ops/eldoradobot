@@ -28,7 +28,7 @@ class PaymentStates(StatesGroup):
 
 
 @router.message(Command("tariffs", "plans", "miners"), StateFilter(any_state))
-@router.message(F.text.in_([get_text("ru", "btn_miners"), get_text("en", "btn_miners"), get_text("es", "btn_miners")]), StateFilter(any_state))
+@router.message(F.text.in_([get_text("ru", "btn_miners"), get_text("en", "btn_miners"), get_text("it", "btn_miners")]), StateFilter(any_state))
 async def show_packages(event: Message | CallbackQuery, state: FSMContext | None = None):
     if state:
         await state.clear()
@@ -51,13 +51,13 @@ async def show_packages(event: Message | CallbackQuery, state: FSMContext | None
         wallet_str = {
             "ru": "⚠️ <i>Не привязан (нажмите «💳 Кошелек выплат» для привязки)</i>",
             "en": "⚠️ <i>Not linked (click «💳 Payout Wallet» to link)</i>",
-            "es": "⚠️ <i>No vinculada (haz clic en «💳 Billetera de Cobro»)</i>",
+            "it": "⚠️ <i>Non collegato (premi «💳 Portafoglio Payout»)</i>",
         }.get(lang, "⚠️ <i>Не привязан</i>")
 
     payout_label = {
         "ru": "Кошелек для ежедневных выплат",
         "en": "Daily Payout Wallet",
-        "es": "Billetera de Cobro Diario",
+        "it": "Portafoglio Pagamenti Giornalieri",
     }.get(lang, "Кошелек выплат")
 
     text = f"{get_text(lang, 'miners_title')}\n\n💳 <b>{payout_label}:</b> {wallet_str}"
@@ -83,13 +83,13 @@ async def show_packages_callback(callback: CallbackQuery):
         wallet_str = {
             "ru": "⚠️ <i>Не привязан (нажмите «💳 Кошелек выплат» для привязки)</i>",
             "en": "⚠️ <i>Not linked (click «💳 Payout Wallet» to link)</i>",
-            "es": "⚠️ <i>No vinculada (haz clic en «💳 Billetera de Cobro»)</i>",
+            "it": "⚠️ <i>Non collegato (premi «💳 Portafoglio Payout»)</i>",
         }.get(lang, "⚠️ <i>Не привязан</i>")
 
     payout_label = {
         "ru": "Кошелек для ежедневных выплат",
         "en": "Daily Payout Wallet",
-        "es": "Billetera de Cobro Diario",
+        "it": "Portafoglio Pagamenti Giornalieri",
     }.get(lang, "Кошелек выплат")
 
     text = f"{get_text(lang, 'miners_title')}\n\n💳 <b>{payout_label}:</b> {wallet_str}"
@@ -199,20 +199,20 @@ async def calculate_roi(callback: CallbackQuery):
             f"<code>{progress}</code> (+{apy_percent:.1f}% APY)\n\n"
             "<i>All contracts are perpetual. Accruals and automated payouts occur daily throughout 24 hours.</i>"
         ),
-        "es": (
-            f"🧮 <b>CALCULADORA DE GANANCIAS — {html_escape(pkg.get('emoji', '📦'))} {html_escape(pkg['name'])}</b> ⚜️\n\n"
-            f"<blockquote>💵 <b>Monto de Inversión:</b> <code>{price:,.2f} USDT</code>\n"
-            f"⏱ <b>Duración:</b> <code>♾ Ilimitado (de por vida)</code>\n"
-            f"📈 <b>Rendimiento Diario:</b> <code>{daily_percent:.2f}%</code>\n"
-            f"🎁 <b>Bono de Afiliado:</b> <code>{referral_percent:.0f}%</code></blockquote>\n\n"
-            f"📊 <b>Proyección de Rendimientos:</b>\n"
-            f"├─ 💰 Por 1 día: <b>+{daily_profit:,.2f} USDT</b>\n"
-            f"├─ 🗓 En 7 días (pagos diarios): <b>+{weekly_profit:,.2f} USDT</b>\n"
-            f"├─ 📅 Por 30 días: <b>+{monthly_profit:,.2f} USDT</b>\n"
-            f"└─ 🏆 <b>Ingreso Anual (365 días):</b> <b>+{annual_profit:,.2f} USDT</b>\n\n"
-            f"📈 <b>Rendimiento Anual (APY):</b>\n"
-            f"<code>{progress}</code> (+{apy_percent:.1f}% al año)\n\n"
-            "<i>Contratos perpetuos. Rendimiento diario y pagos automáticos todos los días durante las 24 horas.</i>"
+        "it": (
+            f"🧮 <b>CALCOLATORE DI PROFITTO — {html_escape(pkg.get('emoji', '📦'))} {html_escape(pkg['name'])}</b> 🏛\n\n"
+            f"<blockquote>💵 <b>Importo Investimento:</b> <code>{price:,.2f} USDT</code>\n"
+            f"⏱ <b>Durata:</b> <code>♾ Illimitato (a vita)</code>\n"
+            f"📈 <b>Rendimento Giornaliero:</b> <code>{daily_percent:.2f}%</code>\n"
+            f"🎁 <b>Bonus Referral:</b> <code>{referral_percent:.0f}%</code></blockquote>\n\n"
+            f"📊 <b>Rendimento Stimato:</b>\n"
+            f"├─ 💰 In 1 giorno: <b>+{daily_profit:,.2f} USDT</b>\n"
+            f"├─ 🗓 In 7 giorni (pagamenti giornalieri): <b>+{weekly_profit:,.2f} USDT</b>\n"
+            f"├─ 📅 In 30 giorni: <b>+{monthly_profit:,.2f} USDT</b>\n"
+            f"└─ 🏆 <b>Entrate Annuali (365 giorni):</b> <b>+{annual_profit:,.2f} USDT</b>\n\n"
+            f"📈 <b>Rendimento Annuo Percentuale (APY):</b>\n"
+            f"<code>{progress}</code> (+{apy_percent:.1f}% all'anno)\n\n"
+            "<i>Tutti i contratti sono perpetui. Maturazione e pagamenti automatici avvengono quotidianamente entro 24 ore.</i>"
         ),
     }
     text = calc_headers.get(lang, calc_headers["ru"])

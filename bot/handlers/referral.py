@@ -22,9 +22,9 @@ class CalcStates(StatesGroup):
 @router.message(Command("referral", "ref", "invite"), StateFilter(any_state))
 @router.message(
     F.text.in_([
-        get_text("ru", "btn_referral"), get_text("en", "btn_referral"), get_text("es", "btn_referral"),
-        "🔗 Партнёрская программа", "🔗 Партнерская программа", "🔗 Affiliate Program", "🔗 Programa de Afiliados",
-        "🤝 Пригласить и заработать", "🤝 Invite & Earn", "🤝 Invitar y Ganar",
+        get_text("ru", "btn_referral"), get_text("en", "btn_referral"), get_text("it", "btn_referral"),
+        "🔗 Партнёрская программа", "🔗 Партнерская программа", "🔗 Affiliate Program", "🔗 Programma di Affiliazione",
+        "🤝 Пригласить и заработать", "🤝 Invite & Earn", "🤝 Invita e Guadagna",
     ]),
     StateFilter(any_state)
 )
@@ -32,7 +32,7 @@ class CalcStates(StatesGroup):
     F.text.func(lambda t: bool(
         t and len(t.strip().split()) <= 3 and "\n" not in t and any(
             kw in t.lower()
-            for kw in ["пригласить", "партнёр", "партнер", "referral", "affiliate", "afiliados", "invitar"]
+            for kw in ["пригласить", "партнёр", "партнер", "referral", "affiliate", "afiliados", "invitar", "invita", "affiliazione"]
         )
     )),
     StateFilter(None)
@@ -68,12 +68,12 @@ async def show_referral_program(event: Message | CallbackQuery, state: FSMContex
     wallet_str = f"<code>{html_escape(wallet_raw)}</code> ✅" if wallet_raw else {
         "ru": "⚠️ <i>Не привязан (раздел «💳 Кошелек выплат»)</i>",
         "en": "⚠️ <i>Not linked (see «💳 Payout Wallet»)</i>",
-        "es": "⚠️ <i>No vinculada (ver «💳 Billetera de Cobro»)</i>",
+        "it": "⚠️ <i>Non collegato (vedi «💳 Portafoglio Payout»)</i>",
     }.get(lang, "⚠️ <i>Не привязан</i>")
 
     # Build rich referral text with stats
     if lang == "en":
-        headline = settings.get("headline_en") or settings.get("headline_ru", "🔗 <b>AFFILIATE PROGRAM EL DORADO</b> ⚜️")
+        headline = settings.get("headline_en") or settings.get("headline_ru", "🔗 <b>AFFILIATE PROGRAM IMPERIUM ROMANUM</b> 🏛")
         text = (
             f"{headline}\n\n"
             f"<blockquote>"
@@ -90,26 +90,26 @@ async def show_referral_program(event: Message | CallbackQuery, state: FSMContex
             f"🔗 <b>Your referral link:</b>\n<code>{ref_link}</code>\n\n"
             f"<i>💡 Use the calculator below to estimate your income from referrals.</i>"
         )
-    elif lang == "es":
-        headline = settings.get("headline_es") or settings.get("headline_ru", "🔗 <b>PROGRAMA DE AFILIADOS EL DORADO</b> ⚜️")
+    elif lang == "it":
+        headline = settings.get("headline_it") or settings.get("headline_ru", "🔗 <b>PROGRAMMA DI AFFILIAZIONE IMPERIUM ROMANUM</b> 🏛")
         text = (
             f"{headline}\n\n"
             f"<blockquote>"
-            f"💡 <b>¿Cómo funciona?</b>\n"
-            f"Invitas a un amigo → compra cualquier contrato → <b>recibes el 10% del monto de su compra</b>. "
-            f"El socio invitado sigue recibiendo su 15% diario — el bono viene de la plataforma.\n"
+            f"💡 <b>Come funziona?</b>\n"
+            f"Inviti un amico → acquista qualsiasi moneta/contratto → <b>ricevi il 10% del suo importo</b>. "
+            f"Il partner invitato continua a ricevere il suo 15% giornaliero completo — il bonus è pagato dalla piattaforma.\n"
             f"</blockquote>\n\n"
-            f"📊 <b>Tus Estadísticas de Afiliado:</b>\n"
-            f"├─ 👥 Socios invitados: <b>{ref_count}</b>\n"
-            f"├─ 💰 Total invertido por socios: <b>{total_invested:.2f} USDT</b>\n"
-            f"├─ 🎁 Bonos de referido ganados: <b>{total_bonus:.2f} USDT</b>\n"
-            f"├─ 💳 <b>Billetera de Cobro:</b> {wallet_str}\n"
-            f"└─ 🎟 Tu código: <code>{user['referral_code']}</code>\n\n"
-            f"🔗 <b>Tu enlace personal:</b>\n<code>{ref_link}</code>\n\n"
-            f"<i>💡 Usa la calculadora para estimar tus ingresos por referidos.</i>"
+            f"📊 <b>Le Tue Statistiche Referral:</b>\n"
+            f"├─ 👥 Partner invitati: <b>{ref_count}</b>\n"
+            f"├─ 💰 Totale investito dai partner: <b>{total_invested:.2f} USDT</b>\n"
+            f"├─ 🎁 Bonus referral guadagnati: <b>{total_bonus:.2f} USDT</b>\n"
+            f"├─ 💳 <b>Portafoglio Payout:</b> {wallet_str}\n"
+            f"└─ 🎟 Tuo codice: <code>{user['referral_code']}</code>\n\n"
+            f"🔗 <b>Tuo link personale:</b>\n<code>{ref_link}</code>\n\n"
+            f"<i>💡 Usa il calcolatore qui sotto per stimare i tuoi guadagni dai referral.</i>"
         )
     else:  # ru
-        headline = settings.get("headline_ru", "🔗 <b>ПАРТНЕРСКАЯ ПРОГРАММА EL DORADO</b> ⚜️")
+        headline = settings.get("headline_ru", "🔗 <b>ПАРТНЕРСКАЯ ПРОГРАММА IMPERIUM ROMANUM</b> 🏛")
         text = (
             f"{headline}\n\n"
             f"<blockquote>"
@@ -157,8 +157,8 @@ async def show_my_referrals(callback: CallbackQuery):
     if not referrals:
         if lang == "en":
             text = "👥 <b>My Referrals</b>\n\nYou have no invited partners yet."
-        elif lang == "es":
-            text = "👥 <b>Mis Referidos</b>\n\nAún no tienes socios invitados."
+        elif lang == "it":
+            text = "👥 <b>I Miei Referral</b>\n\nNon hai ancora partner invitati."
         else:
             text = "👥 <b>Мои рефералы</b>\n\nУ вас пока нет приглашённых партнёров."
     else:
@@ -167,8 +167,8 @@ async def show_my_referrals(callback: CallbackQuery):
 
         if lang == "en":
             text = f"👥 <b>My Referrals ({len(referrals)})</b>\n\n"
-        elif lang == "es":
-            text = f"👥 <b>Mis Referidos ({len(referrals)})</b>\n\n"
+        elif lang == "it":
+            text = f"👥 <b>I Miei Referral ({len(referrals)})</b>\n\n"
         else:
             text = f"👥 <b>Мои рефералы ({len(referrals)})</b>\n\n"
 
@@ -185,8 +185,8 @@ async def show_my_referrals(callback: CallbackQuery):
 
         if lang == "en":
             text += f"\n📊 <b>Total:</b> Invested by partners: <code>{total_invested:.2f} USDT</code> | Your bonuses: <code>{total_bonus:.2f} USDT</code>"
-        elif lang == "es":
-            text += f"\n📊 <b>Total:</b> Invertido por socios: <code>{total_invested:.2f} USDT</code> | Tus bonos: <code>{total_bonus:.2f} USDT</code>"
+        elif lang == "it":
+            text += f"\n📊 <b>Totale:</b> Investito dai partner: <code>{total_invested:.2f} USDT</code> | Tuoi bonus: <code>{total_bonus:.2f} USDT</code>"
         else:
             text += f"\n📊 <b>Итого:</b> Инвестиций партнёров: <code>{total_invested:.2f} USDT</code> | Ваши бонусы: <code>{total_bonus:.2f} USDT</code>"
 
@@ -212,13 +212,13 @@ async def ref_calculator_prompt(callback: CallbackQuery, state: FSMContext):
             "You will see how much you earn as a referral bonus (10%) "
             "without affecting their 15% daily yield."
         )
-    elif lang == "es":
+    elif lang == "it":
         text = (
-            "🧮 <b>CALCULADORA DE INGRESOS POR REFERIDOS</b>\n\n"
-            "Ingresa el <b>monto del contrato (en USDT)</b> que comprará tu socio invitado.\n\n"
-            "<i>Ejemplo: 100</i>\n\n"
-            "Verás cuánto ganas como bono de referido (10%) "
-            "sin afectar el 15% diario de tu socio."
+            "🧮 <b>CALCOLATORE GUADAGNO REFERRAL</b>\n\n"
+            "Inserisci l'<b>importo del contratto (in USDT)</b> che il partner invitato acquisterà.\n\n"
+            "<i>Esempio: 100</i>\n\n"
+            "Vedrai quanto guadagni come bonus referral (10%) "
+            "senza ridurre il rendimento giornaliero del 15% del partner."
         )
     else:
         text = (
@@ -290,22 +290,22 @@ async def ref_calculator_result(message: Message, state: FSMContext):
             f"the bonus doesn't reduce their yield.</i>\n\n"
             f"🔗 Your link: <code>{ref_link}</code>"
         )
-    elif lang == "es":
+    elif lang == "it":
         text = (
-            f"🧮 <b>RESULTADO DE LA CALCULADORA</b>\n\n"
+            f"🧮 <b>RISULTATO DEL CALCOLATORE</b>\n\n"
             f"<blockquote>"
-            f"📦 Monto del contrato: <b>{amount:.2f} USDT</b>\n"
-            f"📈 Rendimiento diario del socio: <b>{partner_daily:.2f} USDT/día</b> (15%) — sin cambios\n"
-            f"🎁 <b>Tu bono de referido: {bonus_10:.2f} USDT</b> (10% único)\n"
+            f"📦 Importo del contratto: <b>{amount:.2f} USDT</b>\n"
+            f"📈 Rendimento giornaliero del partner: <b>{partner_daily:.2f} USDT/giorno</b> (15%) — inalterato\n"
+            f"🎁 <b>Tuo bonus referral: {bonus_10:.2f} USDT</b> (10% una tantum)\n"
             f"</blockquote>\n\n"
-            f"📊 <b>Escala de ingresos por referidos:</b>\n"
-            f"├─ 1 socio con {amount:.0f} USDT → 🎁 <b>{bonus_10:.2f} USDT</b>\n"
-            f"├─ 5 socios → 🎁 <b>{lines_5:.2f} USDT</b>\n"
-            f"├─ 10 socios → 🎁 <b>{lines_10:.2f} USDT</b>\n"
-            f"└─ 20 socios → 🎁 <b>{lines_20:.2f} USDT</b>\n\n"
-            f"<i>💡 Tu socio gana {partner_daily:.2f} USDT/día ({partner_monthly:.2f} USDT/mes) — "
-            f"el bono no reduce su rendimiento.</i>\n\n"
-            f"🔗 Tu enlace: <code>{ref_link}</code>"
+            f"📊 <b>Scala dei guadagni referral:</b>\n"
+            f"├─ 1 partner con {amount:.0f} USDT → 🎁 <b>{bonus_10:.2f} USDT</b>\n"
+            f"├─ 5 partner → 🎁 <b>{lines_5:.2f} USDT</b>\n"
+            f"├─ 10 partner → 🎁 <b>{lines_10:.2f} USDT</b>\n"
+            f"└─ 20 partner → 🎁 <b>{lines_20:.2f} USDT</b>\n\n"
+            f"<i>💡 Il tuo partner riceve {partner_daily:.2f} USDT/giorno ({partner_monthly:.2f} USDT/mese) — "
+            f"il bonus non riduce il suo rendimento.</i>\n\n"
+            f"🔗 Tuo link: <code>{ref_link}</code>"
         )
     else:
         text = (
@@ -352,7 +352,7 @@ async def back_to_referral(callback: CallbackQuery, state: FSMContext):
     total_bonus = float(stats.get("total_bonus_earned") or 0)
     ref_count = int(stats.get("referral_count") or 0)
 
-    headline = settings.get("headline_ru", "🔗 <b>ПАРТНЕРСКАЯ ПРОГРАММА EL DORADO</b> ⚜️")
+    headline = settings.get("headline_ru", "🔗 <b>ПАРТНЕРСКАЯ ПРОГРАММА IMPERIUM ROMANUM</b> 🏛")
     text = (
         f"{headline}\n\n"
         f"<blockquote>"
