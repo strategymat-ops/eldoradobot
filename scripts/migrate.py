@@ -25,7 +25,7 @@ import asyncpg
 
 # Add parent directory to sys.path to access bot config
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from bot.config import DATABASE_URL
+from bot.config import DATABASE_URL, get_db_ssl_context
 from bot.database import init_db
 
 # Order of tables to respect foreign keys during import and deletion
@@ -54,8 +54,8 @@ class JSONDateTimeEncoder(json.JSONEncoder):
 async def export_database(source_url: str) -> dict:
     """Export all tables from PostgreSQL to a structured dictionary."""
     print(f"Connecting to source database: {source_url.split('@')[-1] if '@' in source_url else 'localhost'}...")
-    dsn, kwargs = get_db_connection_params(source_url)
-    conn = await asyncpg.connect(dsn, **kwargs)
+    ssl_ctx = get_db_ssl_context(source_url)
+    conn = await asyncpg.connect(source_url, ssl=ssl_ctx)
     backup_data = {
         "version": 1,
         "exported_at": datetime.utcnow().isoformat(),
@@ -95,8 +95,8 @@ async def import_database(target_url: str, backup_data: dict, wipe_first: bool =
         bot_db.DATABASE_URL = target_url
         await bot_db.init_db()
 
-    dsn, kwargs = get_db_connection_params(target_url)
-    conn = await asyncpg.connect(dsn, **kwargs)
+    ssl_ctx = get_db_ssl_context(target_url)
+    conn = await asyncpg.connect(target_url, ssl=ssl_ctx)
     try:
         async with conn.transaction():
             if wipe_first:

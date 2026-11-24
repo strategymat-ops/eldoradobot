@@ -3,6 +3,7 @@
 *.env
 !.env.example
 eldorado_data.txt
+rimini_data.txt
 
 # Python cache & virtual environments
 __pycache__/
