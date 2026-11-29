@@ -187,7 +187,10 @@ async def main():
     logger.info("=== STARTING CRYPTO FARM TELEGRAM BOT ===")
 
     # 1. Start web server FIRST so Render immediately detects open port and marks deploy successful
-    await start_web_server()
+    try:
+        await start_web_server()
+    except Exception as e:
+        logger.warning("Web server notice: could not bind port (%s). Continuing bot polling...", e)
 
     # 2. Check and log environment variables
     has_token = bool(BOT_TOKEN and len(BOT_TOKEN) > 10)
