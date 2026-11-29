@@ -27,8 +27,26 @@ class PaymentStates(StatesGroup):
     waiting_proof = State()
 
 
-@router.message(Command("tariffs", "plans", "miners"), StateFilter(any_state))
-@router.message(F.text.in_([get_text("ru", "btn_miners"), get_text("en", "btn_miners"), get_text("it", "btn_miners")]), StateFilter(any_state))
+@router.message(Command("tariffs", "plans", "miners", "coins", "packages"), StateFilter(any_state))
+@router.message(
+    F.text.in_([
+        get_text("ru", "btn_miners"), get_text("en", "btn_miners"), get_text("it", "btn_miners"),
+        "🪙 Римские монеты", "🏛 Монеты Рима", "🖥 Тарифы", "монеты", "тарифы", "каталог",
+        "🪙 Roman Coins", "🏛 Roman Coins", "🖥 Tariffs", "coins", "tariffs",
+        "🪙 Monete Romane", "🏛 Monete di Roma", "🖥 Tariffe", "monete", "tariffe",
+        "🖥 Planes", "planes", "🏛 Monedas Romanas",
+    ]),
+    StateFilter(any_state)
+)
+@router.message(
+    F.text.func(lambda t: bool(
+        t and len(t.strip().split()) <= 4 and "\n" not in t and any(
+            kw in t.lower()
+            for kw in ["монет", "monet", "coins", "тариф", "план", "plans", "tariffs", "tariffe", "miners"]
+        )
+    )),
+    StateFilter(any_state)
+)
 async def show_packages(event: Message | CallbackQuery, state: FSMContext | None = None):
     if state:
         await state.clear()
@@ -109,7 +127,13 @@ async def show_package_detail(callback: CallbackQuery):
     pkg = await db.get_package(package_id)
 
     if not pkg:
-        await callback.answer("Error", show_alert=True)
+        notice = {
+            "ru": "🏛 Каталог монет был обновлен. Показываем актуальный список монет Рима:",
+            "en": "🏛 Coin catalog has been updated. Showing current Roman coins:",
+            "it": "🏛 Il catalogo delle monete è stato aggiornato. Ecco le monete attuali:",
+        }.get(lang, "🏛 Каталог обновлен")
+        await callback.answer(notice, show_alert=True)
+        await show_packages_callback(callback)
         return
 
     # Split description by " / " for multi-language support
@@ -227,7 +251,13 @@ async def buy_package(callback: CallbackQuery, state: FSMContext):
     user = await db.get_user(callback.from_user.id)
 
     if not pkg or not user:
-        await callback.answer("Error", show_alert=True)
+        notice = {
+            "ru": "🏛 Этот контракт был обновлен. Показываем актуальные монеты Рима:",
+            "en": "🏛 This contract was updated. Showing current Roman coins:",
+            "it": "🏛 Questo contratto è stato aggiornato. Ecco le monete attuali:",
+        }.get(lang, "🏛 Каталог обновлен")
+        await callback.answer(notice, show_alert=True)
+        await show_packages_callback(callback)
         return
 
     lang = user.get("language", "ru")

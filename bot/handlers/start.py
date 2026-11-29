@@ -24,7 +24,16 @@ def generate_ref_code(telegram_id: int) -> str:
 
 
 @router.message(CommandStart(), StateFilter(any_state))
-@router.message(F.text.in_([get_text("ru", "btn_restart"), get_text("en", "btn_restart"), get_text("it", "btn_restart")]), StateFilter(any_state))
+@router.message(Command("start", "restart", "menu", "help_me"), StateFilter(any_state))
+@router.message(
+    F.text.in_([
+        get_text("ru", "btn_restart"), get_text("en", "btn_restart"), get_text("it", "btn_restart"),
+        "🔄 Перезапуск", "🔄 Restart", "🔄 Riavvia", "🔄 Reiniciar",
+        "перезапуск", "restart", "riavvia", "reiniciar",
+        "меню", "menu", "главное меню", "main menu", "menu principale",
+    ]),
+    StateFilter(any_state)
+)
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
     telegram_id = message.from_user.id
@@ -136,7 +145,15 @@ async def menu_navigation(callback: CallbackQuery):
     await callback.answer()
 
 
-@router.message(F.text.in_([get_text("ru", "btn_lang"), get_text("en", "btn_lang"), get_text("it", "btn_lang")]), StateFilter(any_state))
+@router.message(Command("lang", "language", "lingua", "idioma"), StateFilter(any_state))
+@router.message(
+    F.text.in_([
+        get_text("ru", "btn_lang"), get_text("en", "btn_lang"), get_text("it", "btn_lang"),
+        "🌐 Язык / Language", "🌐 Language", "🌐 Lingua / Language", "🌐 Idioma / Language",
+        "язык", "language", "lingua", "idioma",
+    ]),
+    StateFilter(any_state)
+)
 async def cmd_lang(message: Message, state: FSMContext):
     await state.clear()
     user = await db.get_user(message.from_user.id)
@@ -147,6 +164,8 @@ async def cmd_lang(message: Message, state: FSMContext):
 @router.callback_query(F.data.startswith("lang:"))
 async def change_language(callback: CallbackQuery):
     lang = callback.data.split(":", 1)[1]
+    if lang == "es":
+        lang = "it"
     if lang not in {"ru", "en", "it"}:
         await callback.answer("Unknown language", show_alert=True)
         return
@@ -165,8 +184,15 @@ async def change_language(callback: CallbackQuery):
     )
     await callback.answer()
 
-@router.message(Command("help", "faq"), StateFilter(any_state))
-@router.message(F.text.in_([get_text("ru", "btn_help"), get_text("en", "btn_help"), get_text("it", "btn_help")]), StateFilter(any_state))
+@router.message(Command("help", "faq", "guida", "ayuda"), StateFilter(any_state))
+@router.message(
+    F.text.in_([
+        get_text("ru", "btn_help"), get_text("en", "btn_help"), get_text("it", "btn_help"),
+        "ℹ️ Справка и FAQ", "ℹ️ Help & FAQ", "ℹ️ Guida & FAQ", "ℹ️ Ayuda & FAQ",
+        "справка", "faq", "help", "guida", "ayuda",
+    ]),
+    StateFilter(any_state)
+)
 async def cmd_help(message: Message, state: FSMContext):
     await state.clear()
     user = await db.get_user(message.from_user.id)

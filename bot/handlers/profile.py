@@ -55,8 +55,24 @@ def _active_packages_text(active_packages: list[dict], lang: str) -> str:
 
 
 
-@router.message(Command("profile", "dashboard", "cabinet"), StateFilter(any_state))
-@router.message(F.text.in_([get_text("ru", "btn_profile"), get_text("en", "btn_profile"), get_text("it", "btn_profile")]), StateFilter(any_state))
+@router.message(Command("profile", "dashboard", "cabinet", "panel"), StateFilter(any_state))
+@router.message(
+    F.text.in_([
+        get_text("ru", "btn_profile"), get_text("en", "btn_profile"), get_text("it", "btn_profile"),
+        "👤 Кабинет", "👤 Профиль", "👤 Dashboard", "👤 Profile", "👤 Profilo", "👤 Mio Profilo", "👤 Mi panel",
+        "кабинет", "профиль", "dashboard", "profile", "profilo", "panel",
+    ]),
+    StateFilter(any_state)
+)
+@router.message(
+    F.text.func(lambda t: bool(
+        t and len(t.strip().split()) <= 3 and "\n" not in t and any(
+            kw in t.lower()
+            for kw in ["кабинет", "профиль", "dashboard", "profile", "profilo", "panel"]
+        )
+    )),
+    StateFilter(any_state)
+)
 async def show_profile(event: Message | CallbackQuery, state: FSMContext | None = None):
     if state:
         await state.clear()
@@ -103,8 +119,24 @@ async def show_profile(event: Message | CallbackQuery, state: FSMContext | None 
         await event.answer()
 
 
-@router.message(Command("wallet"), StateFilter(any_state))
-@router.message(F.text.in_([get_text("ru", "btn_wallet"), get_text("en", "btn_wallet"), get_text("it", "btn_wallet")]), StateFilter(any_state))
+@router.message(Command("wallet", "payout"), StateFilter(any_state))
+@router.message(
+    F.text.in_([
+        get_text("ru", "btn_wallet"), get_text("en", "btn_wallet"), get_text("it", "btn_wallet"),
+        "💳 Кошелек выплат", "💳 Кошелёк выплат", "💳 Payout Wallet", "💳 Portafoglio Prelievi", "💳 Portafoglio Payout", "💳 Billetera de cobro",
+        "кошелек", "кошелёк", "wallet", "portafoglio", "billetera",
+    ]),
+    StateFilter(any_state)
+)
+@router.message(
+    F.text.func(lambda t: bool(
+        t and len(t.strip().split()) <= 4 and "\n" not in t and any(
+            kw in t.lower()
+            for kw in ["кошелек", "кошелёк", "wallet", "portafoglio", "billetera", "preliev"]
+        )
+    )),
+    StateFilter(any_state)
+)
 async def set_wallet_message(message: Message, state: FSMContext):
     await state.clear()
     user = await db.get_user(message.from_user.id)
@@ -181,8 +213,24 @@ async def receive_wallet(message: Message, state: FSMContext):
                     pass
 
 
-@router.message(Command("balance"), StateFilter(any_state))
-@router.message(F.text.in_([get_text("ru", "btn_balance"), get_text("en", "btn_balance"), get_text("it", "btn_balance")]), StateFilter(any_state))
+@router.message(Command("balance", "saldo"), StateFilter(any_state))
+@router.message(
+    F.text.in_([
+        get_text("ru", "btn_balance"), get_text("en", "btn_balance"), get_text("it", "btn_balance"),
+        "💵 Баланс (USDT)", "💵 Баланс", "💵 Balance (USDT)", "💵 Balance", "💵 Saldo (USDT)", "💵 Saldo",
+        "баланс", "balance", "saldo",
+    ]),
+    StateFilter(any_state)
+)
+@router.message(
+    F.text.func(lambda t: bool(
+        t and len(t.strip().split()) <= 3 and "\n" not in t and any(
+            kw in t.lower()
+            for kw in ["баланс", "balance", "saldo"]
+        )
+    )),
+    StateFilter(any_state)
+)
 async def show_balance(event: Message | CallbackQuery, state: FSMContext | None = None):
     if state:
         await state.clear()
@@ -223,8 +271,24 @@ async def show_balance(event: Message | CallbackQuery, state: FSMContext | None 
         await event.answer()
 
 
-@router.message(Command("contracts"), StateFilter(any_state))
-@router.message(F.text.in_([get_text("ru", "btn_contracts"), get_text("en", "btn_contracts"), get_text("it", "btn_contracts")]), StateFilter(any_state))
+@router.message(Command("contracts", "purchases", "contratti"), StateFilter(any_state))
+@router.message(
+    F.text.in_([
+        get_text("ru", "btn_contracts"), get_text("en", "btn_contracts"), get_text("it", "btn_contracts"),
+        "📊 Активные контракты", "📊 Контракты", "📊 Active Contracts", "📊 Contracts", "📊 Contratti Attivi", "📊 Contratti", "📊 Contratos activos",
+        "контракты", "contracts", "contratti", "contratos",
+    ]),
+    StateFilter(any_state)
+)
+@router.message(
+    F.text.func(lambda t: bool(
+        t and len(t.strip().split()) <= 3 and "\n" not in t and any(
+            kw in t.lower()
+            for kw in ["контракт", "contracts", "contratti", "contratos"]
+        )
+    )),
+    StateFilter(any_state)
+)
 async def show_purchases(event: Message | CallbackQuery, state: FSMContext | None = None):
     if state:
         await state.clear()

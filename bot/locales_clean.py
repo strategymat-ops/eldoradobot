@@ -154,6 +154,8 @@ TEXTS = {
 
 def get_text(lang: str, key: str, **kwargs) -> str:
     """Retrieve localized message string and substitute keyword arguments."""
+    if lang == "es":
+        lang = "it"
     lang_texts = TEXTS.get(lang, TEXTS["ru"])
     template = lang_texts.get(key, TEXTS["ru"].get(key, f"[{key}]"))
     if kwargs:

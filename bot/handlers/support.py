@@ -31,23 +31,24 @@ class AdminSupportStates(StatesGroup):
     waiting_reply = State()
 
 
-@router.message(Command("support"), StateFilter(any_state))
+@router.message(Command("support", "assistenza", "soporte"), StateFilter(any_state))
 @router.message(
     F.text.in_([
         get_text("ru", "btn_support"), get_text("en", "btn_support"), get_text("it", "btn_support"),
-        "💬 Служба поддержки", "💬 Customer Support", "💬 Supporto Clienti",
-        "💬 Поддержка", "💬 Support", "💬 Supporto", "🎧 Поддержка 24/7",
+        "💬 Служба поддержки", "💬 Customer Support", "💬 Assistenza Clienti", "💬 Supporto Clienti", "💬 Soporte al cliente",
+        "💬 Поддержка", "💬 Support", "💬 Supporto", "💬 Assistenza", "🎧 Поддержка 24/7",
+        "поддержка", "support", "assistenza", "soporte",
     ]),
     StateFilter(any_state)
 )
 @router.message(
     F.text.func(lambda t: bool(
-        t and len(t.strip().split()) <= 3 and "\n" not in t and any(
+        t and len(t.strip().split()) <= 4 and "\n" not in t and any(
             kw in t.lower()
-            for kw in ["служба поддержки", "поддержка", "поддержк", "support", "soporte", "supporto", "написать в поддержку"]
+            for kw in ["служба поддержки", "поддержка", "поддержк", "support", "soporte", "supporto", "assistenza", "написать в поддержку"]
         )
     )),
-    StateFilter(None)
+    StateFilter(any_state)
 )
 @router.callback_query(F.data.in_(["menu:support", "support", "open_support"]))
 async def cmd_support(event: Message | CallbackQuery, state: FSMContext | None = None):

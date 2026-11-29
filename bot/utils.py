@@ -93,26 +93,29 @@ def format_display_id(raw_id: int | None, offset: int | str = 14250) -> int | st
 
 
 _EXACT_MENU_BUTTONS = {
-    # Russian
-    "🏛 монеты рима", "🖥 тарифы", "💳 кошелек выплат", "👤 кабинет", "🤝 пригласить и заработать",
-    "📊 активные контракты", "💵 баланс (usdt)", "ℹ️ справка и faq", "💬 служба поддержки",
+    # Russian (current and legacy)
+    "🪙 римские монеты", "🏛 монеты рима", "🖥 тарифы", "💳 кошелек выплат", "💳 кошелёк выплат",
+    "👤 кабинет", "👤 профиль", "🤝 пригласить патрициев", "🤝 пригласить и заработать",
+    "📊 активные контракты", "💵 баланс (usdt)", "💵 баланс", "ℹ️ справка и faq", "💬 служба поддержки",
     "⚙️ управление", "🌐 язык / language", "🔄 перезапуск", "отмена", "cancel",
     "монеты", "тарифы", "кошелек", "кошелёк", "кабинет", "профиль", "рефералы", "партнерка",
-    "партнёрка", "поддержка", "справка", "баланс", "контракты",
-    # English
-    "🏛 roman coins", "🖥 tariffs", "💳 payout wallet", "👤 dashboard", "🤝 invite & earn",
-    "📊 active contracts", "💵 balance (usdt)", "ℹ️ help & faq", "💬 customer support",
-    "⚙️ management", "🌐 language", "🔄 restart",
-    "coins",
-    # Italian
-    "🏛 monete di roma", "🖥 tariffe", "💳 portafoglio payout", "👤 mio profilo", "🤝 invita e guadagna",
-    "📊 contratti attivi", "💵 saldo (usdt)", "ℹ️ guida & faq", "💬 supporto clienti",
+    "партнёрка", "патриции", "поддержка", "справка", "баланс", "контракты",
+    # English (current and legacy)
+    "🪙 roman coins", "🏛 roman coins", "🖥 tariffs", "💳 payout wallet", "👤 dashboard", "👤 profile",
+    "🤝 invite patricians", "🤝 invite & earn", "📊 active contracts", "💵 balance (usdt)", "💵 balance",
+    "ℹ️ help & faq", "💬 customer support", "⚙️ management", "🌐 language", "🔄 restart",
+    "coins", "tariffs", "wallet", "dashboard", "invite", "contracts", "help", "support",
+    # Italian (current and legacy)
+    "🪙 monete romane", "🏛 monete di roma", "🖥 tariffe", "💳 portafoglio prelievi", "💳 portafoglio payout",
+    "👤 profilo", "👤 mio profilo", "🤝 invita patrizi", "🤝 invita e guadagna",
+    "📊 contratti attivi", "💵 saldo (usdt)", "💵 saldo", "ℹ️ guida & faq", "💬 assistenza clienti", "💬 supporto clienti",
     "⚙️ gestione", "🌐 lingua / language", "🔄 riavvia", "annulla",
-    "monete", "portafoglio", "profilo", "guida", "supporto", "contratti",
-    # Spanish (backwards compatibility)
+    "monete", "portafoglio", "profilo", "guida", "assistenza", "supporto", "contratti", "saldo", "prelievi",
+    # Spanish (legacy)
     "🖥 planes", "💳 billetera de cobro", "👤 mi panel", "🤝 invitar y ganar",
     "📊 contratos activos", "💵 saldo (usdt)", "ℹ️ ayuda & faq", "💬 soporte al cliente",
     "⚙️ gestión", "🌐 idioma / language", "🔄 reiniciar",
+    "planes", "billetera", "panel", "contratos", "ayuda", "soporte",
 }
 
 
@@ -138,7 +141,7 @@ async def dispatch_menu_action(message, state=None) -> bool:
         await state.clear()
     t = message.text.strip().lower()
 
-    if any(k in t for k in ["пригласить", "заработать", "invite", "earn", "invitar", "ganar", "invita", "guadagna", "партнер", "партнёр", "реферал", "referral", "afiliado", "affiliazione"]):
+    if any(k in t for k in ["пригласить", "заработать", "патрици", "patrician", "patrizi", "invite", "earn", "invitar", "ganar", "invita", "guadagna", "партнер", "партнёр", "реферал", "referral", "afiliado", "affiliazione"]):
         from bot.handlers.referral import show_referral_program
         await show_referral_program(message, state)
         return True
@@ -158,11 +161,11 @@ async def dispatch_menu_action(message, state=None) -> bool:
         from bot.handlers.profile import show_balance
         await show_balance(message, state)
         return True
-    elif any(k in t for k in ["кошелек", "кошелёк", "wallet", "billetera", "portafoglio"]):
+    elif any(k in t for k in ["кошелек", "кошелёк", "wallet", "billetera", "portafoglio", "preliev"]):
         from bot.handlers.profile import set_wallet_message
         await set_wallet_message(message, state)
         return True
-    elif any(k in t for k in ["поддержк", "support", "soporte", "supporto"]):
+    elif any(k in t for k in ["поддержк", "support", "soporte", "supporto", "assistenza"]):
         from bot.handlers.support import cmd_support
         await cmd_support(message, state)
         return True

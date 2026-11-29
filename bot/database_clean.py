@@ -239,6 +239,7 @@ async def init_db():
         await db.execute("""
             UPDATE purchases SET expires_at = NULL WHERE status = 'confirmed';
             UPDATE packages SET duration_days = 0;
+            UPDATE users SET language = 'it' WHERE language = 'es';
         """)
 
         # Seed default payment wallets if none exist

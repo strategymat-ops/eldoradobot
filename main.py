@@ -20,7 +20,7 @@ from aiogram.client.default import DefaultBotProperties
 
 from bot.config import BOT_TOKEN, DATABASE_URL
 from bot.database import init_db, seed_packages
-from bot.handlers import start, packages, profile, referral, admin, support
+from bot.handlers import start, packages, profile, referral, admin, support, fallback
 
 logging.basicConfig(
     level=logging.INFO,
@@ -230,6 +230,7 @@ async def main():
     dp.include_router(profile.router)
     dp.include_router(referral.router)
     dp.include_router(support.router)
+    dp.include_router(fallback.router)
 
     # Global error handler: prevent tracebacks from ever leaking to Telegram users
     @dp.error()
