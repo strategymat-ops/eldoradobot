@@ -1,8 +1,10 @@
+from functools import lru_cache
 from io import BytesIO
 
 import qrcode
 
 
+@lru_cache(maxsize=64)
 def make_qr_png(data: str) -> bytes:
     qr = qrcode.QRCode(
         version=1,

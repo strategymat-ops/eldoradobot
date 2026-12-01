@@ -22,6 +22,29 @@ from bot.utils import html_escape, is_erc20_wallet, is_evm_wallet, get_explorer_
 
 router = Router()
 
+# Cached Telegram file_ids for QR images keyed by wallet address (avoids re-uploading bytes)
+_QR_FILE_ID_CACHE: dict[str, str] = {}
+
+
+async def _send_qr_photo(message: Message, address: str, caption: str, filename: str):
+    """Send QR photo using cached Telegram file_id when available, falling back to PNG bytes."""
+    cached_id = _QR_FILE_ID_CACHE.get(address)
+    if cached_id:
+        try:
+            await message.answer_photo(cached_id, caption=caption, parse_mode="HTML")
+            return
+        except Exception:
+            _QR_FILE_ID_CACHE.pop(address, None)
+
+    qr_bytes = make_qr_png(address)
+    sent_msg = await message.answer_photo(
+        BufferedInputFile(qr_bytes, filename=filename),
+        caption=caption,
+        parse_mode="HTML",
+    )
+    if sent_msg.photo:
+        _QR_FILE_ID_CACHE[address] = sent_msg.photo[-1].file_id
+
 
 class PaymentStates(StatesGroup):
     waiting_proof = State()
@@ -52,10 +75,9 @@ async def show_packages(event: Message | CallbackQuery, state: FSMContext | None
         await state.clear()
     telegram_id = event.from_user.id
     target_msg = event.message if isinstance(event, CallbackQuery) else event
-    user = await db.get_user(telegram_id)
+    user, packages = await asyncio.gather(db.get_user(telegram_id), db.get_packages())
     lang = user.get("language", "ru") if user else "ru"
-    
-    packages = await db.get_packages()
+
     if not packages:
         await target_msg.answer("😔")
         if isinstance(event, CallbackQuery):
@@ -86,10 +108,9 @@ async def show_packages(event: Message | CallbackQuery, state: FSMContext | None
 
 @router.callback_query(F.data == "packages_list")
 async def show_packages_callback(callback: CallbackQuery):
-    user = await db.get_user(callback.from_user.id)
+    user, packages = await asyncio.gather(db.get_user(callback.from_user.id), db.get_packages())
     lang = user.get("language", "ru") if user else "ru"
-    
-    packages = await db.get_packages()
+
     if not packages:
         await callback.answer("😔", show_alert=True)
         return
@@ -120,11 +141,9 @@ async def show_packages_callback(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("pkg:"))
 async def show_package_detail(callback: CallbackQuery):
-    user = await db.get_user(callback.from_user.id)
-    lang = user.get("language", "ru") if user else "ru"
-    
     package_id = int(callback.data.split(":")[1])
-    pkg = await db.get_package(package_id)
+    user, pkg = await asyncio.gather(db.get_user(callback.from_user.id), db.get_package(package_id))
+    lang = user.get("language", "ru") if user else "ru"
 
     if not pkg:
         notice = {
@@ -142,7 +161,7 @@ async def show_package_detail(callback: CallbackQuery):
         desc = desc_parts[0] if len(desc_parts) > 0 else pkg['description']
     elif lang == 'en':
         desc = desc_parts[1] if len(desc_parts) > 1 else desc_parts[0]
-    else:  # es
+    else:  # it
         desc = desc_parts[2] if len(desc_parts) > 2 else desc_parts[-1]
 
     text = get_text(
@@ -172,8 +191,7 @@ async def show_package_detail(callback: CallbackQuery):
 @router.callback_query(F.data.startswith("calc:"))
 async def calculate_roi(callback: CallbackQuery):
     package_id = int(callback.data.split(":")[1])
-    pkg = await db.get_package(package_id)
-    user = await db.get_user(callback.from_user.id)
+    pkg, user = await asyncio.gather(db.get_package(package_id), db.get_user(callback.from_user.id))
     lang = user.get("language", "ru") if user else "ru"
 
     if not pkg:
@@ -247,8 +265,12 @@ async def calculate_roi(callback: CallbackQuery):
 @router.callback_query(F.data.startswith("buy:"))
 async def buy_package(callback: CallbackQuery, state: FSMContext):
     package_id = int(callback.data.split(":")[1])
-    pkg = await db.get_package(package_id)
-    user = await db.get_user(callback.from_user.id)
+    pkg, user, wallets = await asyncio.gather(
+        db.get_package(package_id),
+        db.get_user(callback.from_user.id),
+        db.get_payment_wallets(active_only=True),
+    )
+    lang = user.get("language", "ru") if user else "ru"
 
     if not pkg or not user:
         notice = {
@@ -260,7 +282,6 @@ async def buy_package(callback: CallbackQuery, state: FSMContext):
         await show_packages_callback(callback)
         return
 
-    lang = user.get("language", "ru")
     user_wallet = user.get("wallet_address") or ""
     if not is_evm_wallet(user_wallet):
         await callback.message.edit_text(
@@ -271,8 +292,6 @@ async def buy_package(callback: CallbackQuery, state: FSMContext):
         await callback.answer("Сначала кошелек выплат", show_alert=True)
         return
 
-    # Load active payment wallets from DB
-    wallets = await db.get_payment_wallets(active_only=True)
     bep20_wallets = [w for w in wallets if "BEP-20" in w.get("network", "") or "BSC" in w.get("network", "")]
     if not bep20_wallets and wallets:
         bep20_wallets = wallets
@@ -324,12 +343,15 @@ async def show_wallet_address(callback: CallbackQuery):
     parts = callback.data.split(":")
     wallet_id = int(parts[1])
     purchase_id = int(parts[2]) if len(parts) > 2 else 0
-    wallet = await db.get_payment_wallet(wallet_id)
+    if purchase_id:
+        wallet, purchase = await asyncio.gather(db.get_payment_wallet(wallet_id), db.get_purchase(purchase_id))
+    else:
+        wallet, purchase = await db.get_payment_wallet(wallet_id), None
     if not wallet:
         await callback.answer("Кошелёк не найден", show_alert=True)
         return
 
-    purchase = await db.get_purchase(purchase_id) if purchase_id else None
+    await callback.answer("Адрес и QR-код отправляются...")
     amount_str = f"💵 <b>Сумма к оплате:</b> <code>{purchase['amount']:,.2f} USDT</code>\n" if purchase else ""
 
     label = "🟡 USDT (BNB Chain BEP-20)"
@@ -342,21 +364,15 @@ async def show_wallet_address(callback: CallbackQuery):
     )
 
     try:
-        qr_bytes = make_qr_png(wallet["address"])
         caption = (
             f"🏮 <b>QR-код для оплаты: {html_escape(label)}</b>\n\n"
             f"{amount_str}"
             f"<code>{html_escape(wallet['address'])}</code>\n\n"
             "💡 <i>Отсканируйте камерой вашего криптокошелька.</i>"
         )
-        await callback.message.answer_photo(
-            BufferedInputFile(qr_bytes, filename=f"payment_wallet_{wallet_id}.png"),
-            caption=caption,
-            parse_mode="HTML",
-        )
+        await _send_qr_photo(callback.message, wallet["address"], caption, f"payment_wallet_{wallet_id}.png")
     except Exception:
         pass
-    await callback.answer("Адрес и QR-код отправлены")
 
 
 @router.callback_query(F.data.startswith("show_qr:"))
@@ -365,19 +381,18 @@ async def show_wallet_qr(callback: CallbackQuery):
     parts = callback.data.split(":")
     wallet_id = int(parts[1])
     purchase_id = int(parts[2]) if len(parts) > 2 else 0
-    wallet = await db.get_payment_wallet(wallet_id)
+    if purchase_id:
+        wallet, purchase = await asyncio.gather(db.get_payment_wallet(wallet_id), db.get_purchase(purchase_id))
+    else:
+        wallet, purchase = await db.get_payment_wallet(wallet_id), None
     if not wallet:
         await callback.answer("Кошелёк не найден", show_alert=True)
         return
 
-    purchase = await db.get_purchase(purchase_id) if purchase_id else None
     amount_str = f"💵 <b>Сумма к оплате:</b> <code>{purchase['amount']:,.2f} USDT</code>\n" if purchase else ""
-
     label = "USDT (BNB Chain BEP-20)"
-    net = "BEP-20"
 
     try:
-        qr_bytes = make_qr_png(wallet["address"])
         caption = (
             f"🏮 <b>QR-КОД ДЛЯ ОПЛАТЫ — {html_escape(label)}</b> ⚜️\n\n"
             f"🌐 <b>Сеть перевода:</b> <code>BNB Chain (BEP-20)</code>\n"
@@ -385,15 +400,10 @@ async def show_wallet_qr(callback: CallbackQuery):
             f"📋 <b>Адрес:</b>\n<code>{html_escape(wallet['address'])}</code>\n\n"
             "💡 <i>Отсканируйте камерой Binance, Bybit, OKX, Trust Wallet или MetaMask для моментального перевода точной суммы.</i>"
         )
-        await callback.message.answer_photo(
-            BufferedInputFile(qr_bytes, filename=f"qr_{wallet_id}.png"),
-            caption=caption,
-            parse_mode="HTML",
-        )
         await callback.answer("QR-код сформирован")
+        await _send_qr_photo(callback.message, wallet["address"], caption, f"qr_{wallet_id}.png")
     except Exception as e:
-        logger.error("QR generation error: %s", e)
-        await callback.answer("Не удалось сгенерировать QR-код. Скопируйте адрес вручную.", show_alert=True)
+        await callback.answer(f"Не удалось сгенерировать QR-код: {e}", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("payment_address:"))
@@ -419,10 +429,9 @@ async def show_payment_address(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("send_proof:"))
 async def request_payment_proof(callback: CallbackQuery, state: FSMContext):
-    user = await db.get_user(callback.from_user.id)
-    lang = user.get("language", "ru") if user else "ru"
     purchase_id = int(callback.data.split(":")[1])
-    purchase = await db.get_purchase(purchase_id)
+    user, purchase = await asyncio.gather(db.get_user(callback.from_user.id), db.get_purchase(purchase_id))
+    lang = user.get("language", "ru") if user else "ru"
 
     if not purchase:
         await callback.answer("Заказ не найден", show_alert=True)

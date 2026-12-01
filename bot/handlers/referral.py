@@ -3,12 +3,23 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKe
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup, any_state
 from aiogram.filters import StateFilter, Command
+import asyncio
 from bot import database as db
 from bot.keyboards import referral_kb
 from bot.locales import get_text
 from bot.utils import format_dt, html_escape, format_display_id, is_menu_command_or_button, dispatch_menu_action
 
 router = Router()
+
+_BOT_USERNAME_CACHE: str | None = None
+
+
+async def _get_bot_username(bot) -> str:
+    global _BOT_USERNAME_CACHE
+    if _BOT_USERNAME_CACHE is None:
+        me = await bot.get_me()
+        _BOT_USERNAME_CACHE = me.username
+    return _BOT_USERNAME_CACHE
 
 
 # ─── FSM for referral calculator ───────────────────────────────────────────
@@ -56,10 +67,12 @@ async def show_referral_program(event: Message | CallbackQuery, state: FSMContex
             await message.answer("❌ Профиль не найден. Нажмите /start")
         return
 
-    bot_info = await event.bot.get_me()
-    ref_link = f"https://t.me/{bot_info.username}?start=ref_{user['referral_code']}"
-    settings = await db.get_referral_settings()
-    stats = await db.get_referral_stats(user["id"])
+    bot_username, settings, stats = await asyncio.gather(
+        _get_bot_username(event.bot),
+        db.get_referral_settings(),
+        db.get_referral_stats(user["id"]),
+    )
+    ref_link = f"https://t.me/{bot_username}?start=ref_{user['referral_code']}"
 
     lang = user.get("language", "ru")
 
@@ -132,14 +145,14 @@ async def show_referral_program(event: Message | CallbackQuery, state: FSMContex
     if is_cb:
         await message.edit_text(
             text,
-            reply_markup=referral_kb(bot_info.username, user["referral_code"], lang),
+            reply_markup=referral_kb(bot_username, user["referral_code"], lang),
             parse_mode="HTML"
         )
         await event.answer()
     else:
         await message.answer(
             text,
-            reply_markup=referral_kb(bot_info.username, user["referral_code"], lang),
+            reply_markup=referral_kb(bot_username, user["referral_code"], lang),
             parse_mode="HTML"
         )
 
@@ -270,10 +283,12 @@ async def ref_calculator_result(message: Message, state: FSMContext):
     lines_10 = bonus_10 * 10
     lines_20 = bonus_10 * 20
 
-    user = await db.get_user(message.from_user.id)
-    bot_info = await message.bot.get_me()
+    user, bot_username = await asyncio.gather(
+        db.get_user(message.from_user.id),
+        _get_bot_username(message.bot),
+    )
     ref_code = user["referral_code"] if user else "—"
-    ref_link = f"https://t.me/{bot_info.username}?start=ref_{ref_code}"
+    ref_link = f"https://t.me/{bot_username}?start=ref_{ref_code}"
 
     if lang == "en":
         text = (
@@ -338,41 +353,4 @@ async def ref_calculator_result(message: Message, state: FSMContext):
 
 @router.callback_query(F.data == "back_to_referral")
 async def back_to_referral(callback: CallbackQuery, state: FSMContext):
-    await state.clear()
-    user = await db.get_user(callback.from_user.id)
-    if not user:
-        await callback.answer("Профиль не найден", show_alert=True)
-        return
-
-    bot_info = await callback.bot.get_me()
-    ref_link = f"https://t.me/{bot_info.username}?start=ref_{user['referral_code']}"
-    settings = await db.get_referral_settings()
-    stats = await db.get_referral_stats(user["id"])
-
-    lang = user.get("language", "ru")
-    total_invested = float(stats.get("total_referral_invested") or 0)
-    total_bonus = float(stats.get("total_bonus_earned") or 0)
-    ref_count = int(stats.get("referral_count") or 0)
-
-    headline = settings.get("headline_ru", "🔗 <b>ПАРТНЕРСКАЯ ПРОГРАММА IMPERIUM ROMANUM</b> 🏛")
-    text = (
-        f"{headline}\n\n"
-        f"<blockquote>"
-        f"💡 <b>Как это работает:</b>\n"
-        f"Вы приглашаете друга → он покупает любой контракт → <b>вы получаете 10% от суммы его покупки</b>. "
-        f"Приглашенный партнёр получает свои 15% ежедневно в полном объёме.\n"
-        f"</blockquote>\n\n"
-        f"📊 <b>Ваша партнёрская статистика:</b>\n"
-        f"├─ 👥 Приглашено: <b>{ref_count}</b>\n"
-        f"├─ 💰 Инвестиций партнёров: <b>{total_invested:.2f} USDT</b>\n"
-        f"├─ 🎁 Ваши бонусы: <b>{total_bonus:.2f} USDT</b>\n"
-        f"└─ 🎟 Код: <code>{user['referral_code']}</code>\n\n"
-        f"🔗 <b>Ваша ссылка:</b>\n<code>{ref_link}</code>"
-    )
-
-    await callback.message.edit_text(
-        text,
-        reply_markup=referral_kb(bot_info.username, user["referral_code"], lang),
-        parse_mode="HTML"
-    )
-    await callback.answer()
+    await show_referral_program(callback, state)

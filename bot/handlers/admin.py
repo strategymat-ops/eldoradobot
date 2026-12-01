@@ -1031,8 +1031,10 @@ async def admin_users_page(callback: CallbackQuery):
 
 async def _show_users_page(callback: CallbackQuery, offset: int):
     per_page = 10
-    total = await db.get_users_count()
-    users = await db.get_all_users(limit=per_page, offset=offset)
+    total, users = await asyncio.gather(
+        db.get_users_count(),
+        db.get_all_users(limit=per_page, offset=offset),
+    )
 
     text = f"👥 <b>Пользователи</b> ({offset+1}-{min(offset+per_page, total)} из {total})\n\n"
     for u in users:
@@ -1357,15 +1359,8 @@ async def admin_wallet_show_qr(callback: CallbackQuery):
     if not wallet:
         await callback.answer("Кошелек не найден", show_alert=True)
         return
-    import qrcode
-    qr = qrcode.QRCode(version=1, box_size=10, border=2)
-    qr.add_data(wallet["address"])
-    qr.make(fit=True)
-    img = qr.make_image(fill_color="black", back_color="white")
-    bio = io.BytesIO()
-    img.save(bio, format="PNG")
-    bio.seek(0)
-    qr_file = BufferedInputFile(bio.getvalue(), filename=f"wallet_{wallet_id}.png")
+    from bot.services.qrcode_tools import make_qr_png
+    qr_file = BufferedInputFile(make_qr_png(wallet["address"]), filename=f"wallet_{wallet_id}.png")
     await callback.message.answer_photo(
         qr_file,
         caption=f"📷 QR-код для кошелька <b>#{wallet_id}</b> ({html_escape(wallet['network'])})\n<code>{wallet['address']}</code>",
@@ -1866,6 +1861,7 @@ async def admin_import_backup_file_handler(message: Message, state: FSMContext, 
         await status_msg.edit_text("⚙️ <b>Импорт данных в PostgreSQL...</b> Восстанавливаем пользователей и контракты.", parse_mode="HTML")
 
         await import_database(DATABASE_URL, backup_data, wipe_first=False)
+        db.invalidate_cache()
 
         tables = backup_data.get("tables", {})
         users_count = len(tables.get("users", []))
@@ -2016,25 +2012,7 @@ async def admin_reset_confirm_handler(callback: CallbackQuery):
 async def admin_reset_execute_handler(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
         return
-    # Truncate tables preserving packages and settings
-    async with db.pool.acquire() as conn:
-        await conn.execute("""
-            TRUNCATE TABLE support_messages, support_tickets, payout_items, payout_runs, transactions, purchases, users CASCADE;
-        """)
-        # Reset serial sequences with multi-thousand social proof baselines
-        baseline_sequences = {
-            "users": 14250,
-            "purchases": 28430,
-            "support_tickets": 19350,
-            "transactions": 45200,
-            "payout_runs": 1280,
-            "payout_items": 5420,
-            "support_messages": 38100,
-        }
-        for table, start_val in baseline_sequences.items():
-            has_serial = await conn.fetchval(f"SELECT pg_get_serial_sequence('{table}', 'id')")
-            if has_serial:
-                await conn.execute(f"SELECT setval('{has_serial}', {start_val}, false)")
+    await db.reset_database_for_launch()
 
     await callback.message.edit_text(
         "✅ <b>База данных успешно очищена для чистого старта.</b>\n"

@@ -11,7 +11,7 @@ async def activate_purchase(bot, purchase_id: int) -> dict:
     if purchase["status"] != "pending":
         return {"ok": False, "reason": "Заказ уже обработан"}
 
-    user = await db.get_user(purchase["telegram_id"])
+    user = await db.get_user(purchase["telegram_id"], use_cache=False)
     user_wallet = user.get("wallet_address") or "" if user else ""
 
     # 🛡️ Protection: Tariff cannot be activated without a linked payout wallet

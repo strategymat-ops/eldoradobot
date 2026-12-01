@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 pool = None
 
 # ═══════════════════════════════════════════
-# IN-MEMORY TTL CACHE (Render Free Tier 512MB RAM Optimization)
+# IN-MEMORY BOUNDED CACHE (Zero-Latency Navigation & Low RAM)
 # ═══════════════════════════════════════════
 _PACKAGES_CACHE = None
 _PACKAGES_CACHE_TIME = 0.0
@@ -21,55 +21,132 @@ _WALLETS_CACHE_TIME = 0.0
 _SETTINGS_CACHE = None
 _SETTINGS_CACHE_TIME = 0.0
 
-CACHE_TTL = 60.0  # 60 seconds TTL for static catalog data
+_USERS_BY_TG: dict[int, tuple[float, dict]] = {}
+_USERS_BY_ID: dict[int, tuple[float, dict]] = {}
+_USER_ACTIVE_PKGS_CACHE: dict[int, tuple[float, list[dict]]] = {}
+_USER_PURCHASES_CACHE: dict[int, tuple[float, list[dict]]] = {}
+_USER_TXS_CACHE: dict[int, tuple[float, list[dict]]] = {}
+_USER_REF_STATS_CACHE: dict[int, tuple[float, dict]] = {}
+
+CACHE_TTL = 300.0        # 5 min for catalog/wallets/settings (invalidated immediately on edit)
+USER_CACHE_TTL = 60.0    # 60s TTL for user profile (invalidated immediately on any user write)
+USER_VIEW_TTL = 30.0     # 30s TTL for active packages / txs / purchases / referral stats
+MAX_USER_CACHE = 1000    # Bounded cap so Alwaysdata RAM stays tiny
+
+_TRANSIENT_DB_ERRORS = (
+    asyncpg.ConnectionDoesNotExistError,
+    asyncpg.PostgresConnectionError,
+    asyncpg.InterfaceError,
+    ConnectionResetError,
+    TimeoutError,
+    OSError,
+)
+
+
+def _trim_cache(cache_dict: dict):
+    """Evict oldest entry if bounded cache exceeds MAX_USER_CACHE."""
+    while len(cache_dict) >= MAX_USER_CACHE:
+        oldest_key = next(iter(cache_dict))
+        cache_dict.pop(oldest_key, None)
+
+
+def _cache_user(user: dict | None):
+    """Store user record in both TG and internal-ID caches."""
+    if not user:
+        return
+    now = time.monotonic()
+    snapshot = dict(user)
+    _trim_cache(_USERS_BY_TG)
+    _trim_cache(_USERS_BY_ID)
+    _USERS_BY_TG[user["telegram_id"]] = (now, snapshot)
+    _USERS_BY_ID[user["id"]] = (now, snapshot)
+
+
+def invalidate_user_cache(
+    user_id: int | None = None,
+    telegram_id: int | None = None,
+    *,
+    clear_views: bool = True,
+):
+    """Invalidate cached entries for a specific user (resolving paired ID if cached)."""
+    if telegram_id is not None:
+        entry = _USERS_BY_TG.pop(telegram_id, None)
+        if entry and user_id is None:
+            user_id = entry[1].get("id")
+    if user_id is not None:
+        entry = _USERS_BY_ID.pop(user_id, None)
+        if entry and telegram_id is None:
+            tg_id = entry[1].get("telegram_id")
+            if tg_id is not None:
+                _USERS_BY_TG.pop(tg_id, None)
+        if clear_views:
+            _USER_ACTIVE_PKGS_CACHE.pop(user_id, None)
+            _USER_PURCHASES_CACHE.pop(user_id, None)
+            _USER_TXS_CACHE.pop(user_id, None)
+            _USER_REF_STATS_CACHE.pop(user_id, None)
 
 
 def invalidate_cache(cache_type: str | None = None):
-    """Invalidate in-memory cache when administrative updates occur."""
+    """Invalidate in-memory cache when administrative or bulk updates occur."""
     global _PACKAGES_CACHE, _PACKAGES_CACHE_TIME
     global _WALLETS_CACHE, _WALLETS_CACHE_TIME
     global _SETTINGS_CACHE, _SETTINGS_CACHE_TIME
     if cache_type == "packages" or cache_type is None:
         _PACKAGES_CACHE = None
         _PACKAGES_CACHE_TIME = 0.0
+        _USER_ACTIVE_PKGS_CACHE.clear()
+        _USER_PURCHASES_CACHE.clear()
     if cache_type == "wallets" or cache_type is None:
         _WALLETS_CACHE = None
         _WALLETS_CACHE_TIME = 0.0
     if cache_type == "settings" or cache_type is None:
         _SETTINGS_CACHE = None
         _SETTINGS_CACHE_TIME = 0.0
+    if cache_type == "users" or cache_type is None:
+        _USERS_BY_TG.clear()
+        _USERS_BY_ID.clear()
+        _USER_ACTIVE_PKGS_CACHE.clear()
+        _USER_PURCHASES_CACHE.clear()
+        _USER_TXS_CACHE.clear()
+        _USER_REF_STATS_CACHE.clear()
+
+
+async def _db_read(coro_factory):
+    """Execute a read-only asyncpg callback with automatic retry on dropped/idle Neon sockets."""
+    last_err = None
+    for attempt in range(3):
+        try:
+            async with pool.acquire() as db:
+                return await coro_factory(db)
+        except _TRANSIENT_DB_ERRORS as e:
+            last_err = e
+            logger.warning("Transient DB read error (attempt %d/3): %s", attempt + 1, e)
+            if attempt < 2:
+                await asyncio.sleep(0.2 * (attempt + 1))
+    raise last_err
 
 
 async def init_db():
     global pool
     ssl_ctx = get_db_ssl_context()
     logger.info("Initializing database pool (SSL=%s)...", ssl_ctx is not None)
-    
+
+    pool_kwargs = {
+        "min_size": 1,
+        "max_size": 5,
+        "max_inactive_connection_lifetime": 210.0,
+        "max_queries": 50000,
+        "timeout": 20.0,
+        "command_timeout": 25.0,
+    }
+    if ssl_ctx:
+        pool_kwargs["ssl"] = ssl_ctx
+
     last_err = None
     for attempt in range(1, 6):
         try:
-            if ssl_ctx:
-                pool = await asyncpg.create_pool(
-                    DATABASE_URL,
-                    ssl=ssl_ctx,
-                    min_size=2,
-                    max_size=8,
-                    max_inactive_connection_lifetime=300.0,
-                    max_queries=50000,
-                    timeout=20.0,
-                    command_timeout=25.0
-                )
-            else:
-                pool = await asyncpg.create_pool(
-                    DATABASE_URL,
-                    min_size=2,
-                    max_size=8,
-                    max_inactive_connection_lifetime=300.0,
-                    max_queries=50000,
-                    timeout=20.0,
-                    command_timeout=25.0
-                )
-            logger.info("Database pool established successfully on attempt %d (size: 2-8)", attempt)
+            pool = await asyncpg.create_pool(DATABASE_URL, **pool_kwargs)
+            logger.info("Database pool established successfully on attempt %d (size: 1-5)", attempt)
             break
         except Exception as e:
             last_err = e
@@ -80,6 +157,7 @@ async def init_db():
         raise last_err
 
     async with pool.acquire() as db:
+        # Execute schema DDL, column migrations, settings seed, and indexes in minimal round-trips
         await db.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 id SERIAL PRIMARY KEY,
@@ -133,31 +211,7 @@ async def init_db():
                 description TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
-        """)
 
-        await db.execute("""
-            ALTER TABLE users ADD COLUMN IF NOT EXISTS language TEXT DEFAULT 'ru';
-        """)
-        await db.execute("""
-            ALTER TABLE users ADD COLUMN IF NOT EXISTS wallet_address TEXT;
-        """)
-        await db.execute("""
-            ALTER TABLE packages ADD COLUMN IF NOT EXISTS daily_percent DOUBLE PRECISION DEFAULT 0.0;
-        """)
-        await db.execute("""
-            ALTER TABLE packages ADD COLUMN IF NOT EXISTS referral_percent DOUBLE PRECISION DEFAULT 0.0;
-        """)
-        await db.execute("""
-            ALTER TABLE purchases ADD COLUMN IF NOT EXISTS daily_percent DOUBLE PRECISION DEFAULT 0.0;
-        """)
-        await db.execute("""
-            ALTER TABLE purchases ADD COLUMN IF NOT EXISTS accrued_until DATE;
-        """)
-        await db.execute("""
-            ALTER TABLE purchases ADD COLUMN IF NOT EXISTS total_accrued DOUBLE PRECISION DEFAULT 0.0;
-        """)
-
-        await db.execute("""
             CREATE TABLE IF NOT EXISTS payout_runs (
                 id SERIAL PRIMARY KEY,
                 status TEXT DEFAULT 'draft',
@@ -179,9 +233,7 @@ async def init_db():
                 status TEXT DEFAULT 'pending',
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
-        """)
 
-        await db.execute("""
             CREATE TABLE IF NOT EXISTS payment_wallets (
                 id SERIAL PRIMARY KEY,
                 network TEXT NOT NULL,
@@ -191,17 +243,13 @@ async def init_db():
                 sort_order INTEGER DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
-        """)
 
-        await db.execute("""
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
-        """)
 
-        await db.execute("""
             CREATE TABLE IF NOT EXISTS support_tickets (
                 id SERIAL PRIMARY KEY,
                 user_id INTEGER NOT NULL REFERENCES users(id),
@@ -219,60 +267,29 @@ async def init_db():
                 message_text TEXT NOT NULL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
-        """)
 
-        await db.execute("""
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS language TEXT DEFAULT 'ru';
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS wallet_address TEXT;
+            ALTER TABLE packages ADD COLUMN IF NOT EXISTS daily_percent DOUBLE PRECISION DEFAULT 0.0;
+            ALTER TABLE packages ADD COLUMN IF NOT EXISTS referral_percent DOUBLE PRECISION DEFAULT 0.0;
+            ALTER TABLE purchases ADD COLUMN IF NOT EXISTS daily_percent DOUBLE PRECISION DEFAULT 0.0;
+            ALTER TABLE purchases ADD COLUMN IF NOT EXISTS accrued_until DATE;
+            ALTER TABLE purchases ADD COLUMN IF NOT EXISTS total_accrued DOUBLE PRECISION DEFAULT 0.0;
+
             INSERT INTO app_settings (key, value)
             VALUES
                 ('referral_bonus_multiplier', '1.0'),
                 ('referral_join_extension_days', '30'),
                 ('referral_headline_ru', '🏛️ Имперская партнерская программа Рима')
             ON CONFLICT (key) DO NOTHING;
-        """)
 
-        # Ensure unique index on packages.name for upsert to work
-        await db.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS packages_name_unique ON packages(name);
-        """)
 
-        # Infinite tariffs migration: remove expiration dates so contracts run forever
-        await db.execute("""
-            UPDATE purchases SET expires_at = NULL WHERE status = 'confirmed';
-            UPDATE packages SET duration_days = 0;
+            UPDATE purchases SET expires_at = NULL WHERE status = 'confirmed' AND expires_at IS NOT NULL;
+            UPDATE packages SET duration_days = 0 WHERE duration_days != 0;
             UPDATE users SET language = 'it' WHERE language = 'es';
-        """)
+            UPDATE payment_wallets SET is_active = 0 WHERE is_active != 0 AND network NOT LIKE '%BEP-20%' AND network NOT LIKE '%BSC%';
 
-        # Seed default payment wallets if none exist
-        wallets_count = await db.fetchval("SELECT COUNT(*) FROM payment_wallets WHERE is_active = 1")
-        if wallets_count == 0:
-            if BEP20_USDT_WALLET:
-                await db.execute("""
-                    INSERT INTO payment_wallets (network, address, label, is_active, sort_order)
-                    VALUES ('USDT (BEP-20)', $1, '🟡 USDT (BEP-20 / BNB Chain)', 1, 1)
-                """, BEP20_USDT_WALLET)
-
-        # Enforce BNB Chain BEP-20 only: deactivate non-BEP-20 wallets
-        await db.execute("UPDATE payment_wallets SET is_active = 0 WHERE network NOT LIKE '%BEP-20%' AND network NOT LIKE '%BSC%'")
-
-        # Baseline sequence numbers for social proof (multi-thousand IDs)
-        baseline_sequences = {
-            "users": 14250,
-            "purchases": 28430,
-            "support_tickets": 19350,
-            "transactions": 45200,
-            "payout_runs": 1280,
-            "payout_items": 5420,
-            "support_messages": 38100,
-        }
-        for table, start_val in baseline_sequences.items():
-            has_serial = await db.fetchval(f"SELECT pg_get_serial_sequence('{table}', 'id')")
-            if has_serial:
-                current_max = await db.fetchval(f"SELECT COALESCE(MAX(id), 0) FROM {table}")
-                if current_max < start_val:
-                    await db.execute(f"SELECT setval('{has_serial}', {start_val}, false)")
-
-        # High-Performance Indexes for Render Free Tier (512MB RAM & Shared CPU optimization)
-        await db.execute("""
             CREATE INDEX IF NOT EXISTS idx_users_referrer_id ON users(referrer_id);
             CREATE INDEX IF NOT EXISTS idx_users_wallet_address ON users(wallet_address) WHERE wallet_address IS NOT NULL AND wallet_address <> '';
             CREATE INDEX IF NOT EXISTS idx_users_balance ON users(balance) WHERE balance > 0;
@@ -288,6 +305,45 @@ async def init_db():
             CREATE INDEX IF NOT EXISTS idx_support_messages_ticket_id ON support_messages(ticket_id);
             CREATE INDEX IF NOT EXISTS idx_payout_items_run_id ON payout_items(payout_run_id);
             CREATE INDEX IF NOT EXISTS idx_payout_runs_status ON payout_runs(status);
+        """)
+
+        # Seed default payment wallets if none exist
+        if BEP20_USDT_WALLET:
+            wallets_count = await db.fetchval("SELECT COUNT(*) FROM payment_wallets WHERE is_active = 1")
+            if wallets_count == 0:
+                await db.execute("""
+                    INSERT INTO payment_wallets (network, address, label, is_active, sort_order)
+                    VALUES ('USDT (BEP-20)', $1, '🟡 USDT (BEP-20 / BNB Chain)', 1, 1)
+                """, BEP20_USDT_WALLET)
+
+        # Baseline sequence numbers for social proof in a single DB round-trip
+        await db.execute("""
+            DO $$
+            DECLARE
+                seq_name TEXT;
+                max_id BIGINT;
+                rec RECORD;
+            BEGIN
+                FOR rec IN
+                    SELECT * FROM (VALUES
+                        ('users', 14250),
+                        ('purchases', 28430),
+                        ('support_tickets', 19350),
+                        ('transactions', 45200),
+                        ('payout_runs', 1280),
+                        ('payout_items', 5420),
+                        ('support_messages', 38100)
+                    ) AS t(tbl, start_val)
+                LOOP
+                    seq_name := pg_get_serial_sequence(rec.tbl, 'id');
+                    IF seq_name IS NOT NULL THEN
+                        EXECUTE format('SELECT COALESCE(MAX(id), 0) FROM %I', rec.tbl) INTO max_id;
+                        IF max_id < rec.start_val THEN
+                            PERFORM setval(seq_name, rec.start_val, false);
+                        END IF;
+                    END IF;
+                END LOOP;
+            END $$;
         """)
 
 
@@ -354,23 +410,23 @@ async def seed_packages():
     ]
     async with pool.acquire() as db:
         new_names = [p[0] for p in packages]
-        await db.execute("""
-            UPDATE packages SET is_active = 0 WHERE name != ALL($1::text[])
-        """, new_names)
-        for name, emoji, desc, price, days, features, daily_percent, referral_percent, sort_order in packages:
-            await db.execute("""
-                INSERT INTO packages (name, emoji, description, price, duration_days, features, daily_percent, referral_percent, sort_order, is_active)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1)
-                ON CONFLICT (name) DO UPDATE SET 
-                    price = EXCLUDED.price,
-                    duration_days = 0,
-                    description = EXCLUDED.description,
-                    features = EXCLUDED.features,
-                    daily_percent = EXCLUDED.daily_percent,
-                    referral_percent = EXCLUDED.referral_percent,
-                    sort_order = EXCLUDED.sort_order,
-                    is_active = 1
-            """, name, emoji, desc, price, days, features, daily_percent, referral_percent, sort_order)
+        await db.execute(
+            "UPDATE packages SET is_active = 0 WHERE is_active != 0 AND name != ALL($1::text[])",
+            new_names,
+        )
+        await db.executemany("""
+            INSERT INTO packages (name, emoji, description, price, duration_days, features, daily_percent, referral_percent, sort_order, is_active)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1)
+            ON CONFLICT (name) DO UPDATE SET
+                price = EXCLUDED.price,
+                duration_days = 0,
+                description = EXCLUDED.description,
+                features = EXCLUDED.features,
+                daily_percent = EXCLUDED.daily_percent,
+                referral_percent = EXCLUDED.referral_percent,
+                sort_order = EXCLUDED.sort_order,
+                is_active = 1
+        """, packages)
     invalidate_cache("packages")
 
 
@@ -378,161 +434,227 @@ async def seed_packages():
 # USER OPERATIONS
 # ═══════════════════════════════════════════
 
-async def get_user(telegram_id: int) -> dict | None:
-    async with pool.acquire() as db:
-        row = await db.fetchrow("SELECT * FROM users WHERE telegram_id = $1", telegram_id)
-        return dict(row) if row else None
+async def get_user(telegram_id: int, *, use_cache: bool = True) -> dict | None:
+    now = time.monotonic()
+    if use_cache:
+        entry = _USERS_BY_TG.get(telegram_id)
+        if entry is not None and (now - entry[0]) < USER_CACHE_TTL:
+            return dict(entry[1])
 
-async def get_user_by_id(user_id: int) -> dict | None:
-    async with pool.acquire() as db:
-        row = await db.fetchrow("SELECT * FROM users WHERE id = $1", user_id)
-        return dict(row) if row else None
+    row = await _db_read(lambda db: db.fetchrow("SELECT * FROM users WHERE telegram_id = $1", telegram_id))
+    user = dict(row) if row else None
+    if user:
+        _cache_user(user)
+    return dict(user) if user else None
 
-async def create_user(telegram_id: int, username: str, full_name: str, referral_code: str, referrer_id: int = None) -> dict:
+
+async def get_user_by_id(user_id: int, *, use_cache: bool = True) -> dict | None:
+    now = time.monotonic()
+    if use_cache:
+        entry = _USERS_BY_ID.get(user_id)
+        if entry is not None and (now - entry[0]) < USER_CACHE_TTL:
+            return dict(entry[1])
+
+    row = await _db_read(lambda db: db.fetchrow("SELECT * FROM users WHERE id = $1", user_id))
+    user = dict(row) if row else None
+    if user:
+        _cache_user(user)
+    return dict(user) if user else None
+
+
+async def create_user(
+    telegram_id: int,
+    username: str,
+    full_name: str,
+    referral_code: str,
+    referrer_id: int = None,
+    language: str = "ru",
+) -> dict:
     async with pool.acquire() as db:
         async with db.transaction():
-            await db.execute(
-                "INSERT INTO users (telegram_id, username, full_name, referral_code, referrer_id) VALUES ($1, $2, $3, $4, $5)",
-                telegram_id, username, full_name, referral_code, referrer_id
+            row = await db.fetchrow(
+                """INSERT INTO users (telegram_id, username, full_name, referral_code, referrer_id, language)
+                   VALUES ($1, $2, $3, $4, $5, $6)
+                   ON CONFLICT (telegram_id) DO UPDATE SET
+                       username = EXCLUDED.username,
+                       full_name = EXCLUDED.full_name
+                   RETURNING *""",
+                telegram_id, username, full_name, referral_code, referrer_id, language
             )
             if referrer_id:
                 await db.execute(
                     "UPDATE users SET referral_count = referral_count + 1 WHERE id = $1",
                     referrer_id
                 )
-        row = await db.fetchrow("SELECT * FROM users WHERE telegram_id = $1", telegram_id)
-        return dict(row) if row else None
+        user = dict(row) if row else None
+        _cache_user(user)
+        if referrer_id:
+            invalidate_user_cache(user_id=referrer_id)
+        return dict(user) if user else None
+
 
 async def get_user_by_referral_code(code: str) -> dict | None:
-    async with pool.acquire() as db:
-        row = await db.fetchrow("SELECT * FROM users WHERE referral_code = $1", code)
-        return dict(row) if row else None
+    row = await _db_read(lambda db: db.fetchrow("SELECT * FROM users WHERE referral_code = $1", code))
+    return dict(row) if row else None
+
 
 async def update_user_balance(user_id: int, amount: float):
     async with pool.acquire() as db:
         if amount > 0:
-            await db.execute(
-                "UPDATE users SET balance = balance + $1, total_earned = total_earned + $2 WHERE id = $3",
+            row = await db.fetchrow(
+                "UPDATE users SET balance = balance + $1, total_earned = total_earned + $2 WHERE id = $3 RETURNING *",
                 amount, amount, user_id
             )
         else:
-            await db.execute(
-                "UPDATE users SET balance = balance + $1, total_spent = total_spent + $2 WHERE id = $3",
+            row = await db.fetchrow(
+                "UPDATE users SET balance = balance + $1, total_spent = total_spent + $2 WHERE id = $3 RETURNING *",
                 amount, abs(amount), user_id
             )
+        if row:
+            _cache_user(dict(row))
+        else:
+            invalidate_user_cache(user_id=user_id, clear_views=False)
+
 
 async def record_user_spend(user_id: int, amount: float):
     async with pool.acquire() as db:
-        await db.execute(
-            "UPDATE users SET total_spent = total_spent + $1 WHERE id = $2",
+        row = await db.fetchrow(
+            "UPDATE users SET total_spent = total_spent + $1 WHERE id = $2 RETURNING *",
             amount, user_id
         )
+        if row:
+            _cache_user(dict(row))
+        else:
+            invalidate_user_cache(user_id=user_id, clear_views=False)
+
 
 async def get_referrals(user_id: int) -> list[dict]:
     """Return referrals with total purchases and referral bonuses earned from each."""
-    async with pool.acquire() as db:
-        rows = await db.fetch("""
-            SELECT
-                u.id,
-                u.telegram_id,
-                u.username,
-                u.full_name,
-                u.created_at,
-                COALESCE((
-                    SELECT SUM(p.amount)
-                    FROM purchases p
-                    WHERE p.user_id = u.id AND p.status = 'confirmed'
-                ), 0.0) AS total_invested,
-                COALESCE((
-                    SELECT SUM(t.amount)
-                    FROM transactions t
-                    WHERE t.user_id = $1
-                      AND t.type = 'referral_bonus'
-                      AND (t.description LIKE '%[ref:' || u.id || ']%' OR t.description LIKE '%' || u.full_name || '%')
-                ), 0.0) AS bonus_earned
-            FROM users u
-            WHERE u.referrer_id = $1
-            ORDER BY u.created_at DESC
-        """, user_id)
-        return [dict(row) for row in rows]
+    rows = await _db_read(lambda db: db.fetch("""
+        SELECT
+            u.id,
+            u.telegram_id,
+            u.username,
+            u.full_name,
+            u.created_at,
+            COALESCE((
+                SELECT SUM(p.amount)
+                FROM purchases p
+                WHERE p.user_id = u.id AND p.status = 'confirmed'
+            ), 0.0) AS total_invested,
+            COALESCE((
+                SELECT SUM(t.amount)
+                FROM transactions t
+                WHERE t.user_id = $1
+                  AND t.type = 'referral_bonus'
+                  AND (t.description LIKE '%[ref:' || u.id || ']%' OR t.description LIKE '%' || u.full_name || '%')
+            ), 0.0) AS bonus_earned
+        FROM users u
+        WHERE u.referrer_id = $1
+        ORDER BY u.created_at DESC
+    """, user_id))
+    return [dict(row) for row in rows]
 
 
 async def get_referral_stats(user_id: int) -> dict:
     """Aggregate referral stats: count, total invested by referrals, total bonus earned."""
-    async with pool.acquire() as db:
-        row = await db.fetchrow("""
-            SELECT
-                COUNT(u.id) AS referral_count,
-                COALESCE((
-                    SELECT SUM(p.amount)
-                    FROM purchases p
-                    JOIN users ru ON p.user_id = ru.id
-                    WHERE ru.referrer_id = $1 AND p.status = 'confirmed'
-                ), 0.0) AS total_referral_invested,
-                COALESCE((
-                    SELECT SUM(t.amount)
-                    FROM transactions t
-                    WHERE t.user_id = $1 AND t.type = 'referral_bonus'
-                ), 0.0) AS total_bonus_earned
-            FROM users u
-            WHERE u.referrer_id = $1
-        """, user_id)
-        return dict(row) if row else {"referral_count": 0, "total_referral_invested": 0.0, "total_bonus_earned": 0.0}
+    now = time.monotonic()
+    cached = _USER_REF_STATS_CACHE.get(user_id)
+    if cached is not None and (now - cached[0]) < USER_VIEW_TTL:
+        return dict(cached[1])
+
+    row = await _db_read(lambda db: db.fetchrow("""
+        SELECT
+            COUNT(u.id) AS referral_count,
+            COALESCE((
+                SELECT SUM(p.amount)
+                FROM purchases p
+                JOIN users ru ON p.user_id = ru.id
+                WHERE ru.referrer_id = $1 AND p.status = 'confirmed'
+            ), 0.0) AS total_referral_invested,
+            COALESCE((
+                SELECT SUM(t.amount)
+                FROM transactions t
+                WHERE t.user_id = $1 AND t.type = 'referral_bonus'
+            ), 0.0) AS total_bonus_earned
+        FROM users u
+        WHERE u.referrer_id = $1
+    """, user_id))
+    result = dict(row) if row else {"referral_count": 0, "total_referral_invested": 0.0, "total_bonus_earned": 0.0}
+    _trim_cache(_USER_REF_STATS_CACHE)
+    _USER_REF_STATS_CACHE[user_id] = (now, result)
+    return dict(result)
 
 
 async def get_all_users(limit: int = 50, offset: int = 0) -> list[dict]:
-    async with pool.acquire() as db:
-        rows = await db.fetch(
-            "SELECT * FROM users ORDER BY created_at DESC LIMIT $1 OFFSET $2",
-            limit, offset
-        )
-        return [dict(row) for row in rows]
+    rows = await _db_read(lambda db: db.fetch(
+        "SELECT * FROM users ORDER BY created_at DESC LIMIT $1 OFFSET $2",
+        limit, offset
+    ))
+    return [dict(row) for row in rows]
+
 
 async def get_users_count() -> int:
-    async with pool.acquire() as db:
-        return await db.fetchval("SELECT COUNT(*) FROM users")
+    return await _db_read(lambda db: db.fetchval("SELECT COUNT(*) FROM users"))
+
 
 async def block_user(telegram_id: int, block: bool = True):
     async with pool.acquire() as db:
-        await db.execute("UPDATE users SET is_blocked = $1 WHERE telegram_id = $2", int(block), telegram_id)
+        row = await db.fetchrow("UPDATE users SET is_blocked = $1 WHERE telegram_id = $2 RETURNING *", int(block), telegram_id)
+        if row:
+            _cache_user(dict(row))
+        else:
+            invalidate_user_cache(telegram_id=telegram_id, clear_views=False)
+
 
 async def update_user_language(telegram_id: int, lang: str):
     async with pool.acquire() as db:
-        await db.execute("UPDATE users SET language = $1 WHERE telegram_id = $2", lang, telegram_id)
+        row = await db.fetchrow("UPDATE users SET language = $1 WHERE telegram_id = $2 RETURNING *", lang, telegram_id)
+        if row:
+            _cache_user(dict(row))
+        else:
+            invalidate_user_cache(telegram_id=telegram_id, clear_views=False)
+
 
 async def update_user_wallet(telegram_id: int, wallet: str):
     async with pool.acquire() as db:
-        await db.execute("UPDATE users SET wallet_address = $1 WHERE telegram_id = $2", wallet, telegram_id)
+        row = await db.fetchrow("UPDATE users SET wallet_address = $1 WHERE telegram_id = $2 RETURNING *", wallet, telegram_id)
+        if row:
+            _cache_user(dict(row))
+        else:
+            invalidate_user_cache(telegram_id=telegram_id, clear_views=False)
+
 
 async def get_payout_report() -> list[dict]:
     """Returns users who have a payable balance and a payout wallet."""
-    async with pool.acquire() as db:
-        rows = await db.fetch("""
-            SELECT telegram_id, username, full_name, balance, wallet_address 
-            FROM users 
-            WHERE balance > 0 AND wallet_address IS NOT NULL AND wallet_address <> ''
-            ORDER BY balance DESC
-        """)
-        return [dict(row) for row in rows]
+    rows = await _db_read(lambda db: db.fetch("""
+        SELECT telegram_id, username, full_name, balance, wallet_address
+        FROM users
+        WHERE balance > 0 AND wallet_address IS NOT NULL AND wallet_address <> ''
+        ORDER BY balance DESC
+    """))
+    return [dict(row) for row in rows]
+
 
 async def get_missing_wallet_report() -> list[dict]:
-    async with pool.acquire() as db:
-        rows = await db.fetch("""
-            SELECT telegram_id, username, full_name, balance
-            FROM users
-            WHERE balance > 0 AND (wallet_address IS NULL OR wallet_address = '')
-            ORDER BY balance DESC
-        """)
-        return [dict(row) for row in rows]
+    rows = await _db_read(lambda db: db.fetch("""
+        SELECT telegram_id, username, full_name, balance
+        FROM users
+        WHERE balance > 0 AND (wallet_address IS NULL OR wallet_address = '')
+        ORDER BY balance DESC
+    """))
+    return [dict(row) for row in rows]
+
 
 async def extend_user_packages(user_id: int, days: int = 30):
     """Legacy helper: contracts are now infinite."""
     async with pool.acquire() as db:
         await db.execute("""
-            UPDATE purchases 
+            UPDATE purchases
             SET expires_at = NULL
-            WHERE user_id = $1 AND status = 'confirmed'
+            WHERE user_id = $1 AND status = 'confirmed' AND expires_at IS NOT NULL
         """, user_id)
+    invalidate_user_cache(user_id=user_id)
 
 # ═══════════════════════════════════════════
 # PAYMENT WALLET OPERATIONS
@@ -543,26 +665,15 @@ async def get_payment_wallets(active_only: bool = True) -> list[dict]:
     now = time.monotonic()
     if _WALLETS_CACHE is not None and (now - _WALLETS_CACHE_TIME) < CACHE_TTL:
         if active_only:
-            return [w for w in _WALLETS_CACHE if w.get("is_active") == 1]
-        return list(_WALLETS_CACHE)
+            return [dict(w) for w in _WALLETS_CACHE if w.get("is_active") == 1]
+        return [dict(w) for w in _WALLETS_CACHE]
 
-    async with pool.acquire() as db:
-        if active_only:
-            rows = await db.fetch(
-                "SELECT * FROM payment_wallets WHERE is_active = 1 ORDER BY sort_order ASC, id ASC"
-            )
-            # Fetch all to refresh cache
-            all_rows = await db.fetch("SELECT * FROM payment_wallets ORDER BY sort_order ASC, id ASC")
-            _WALLETS_CACHE = [dict(row) for row in all_rows]
-            _WALLETS_CACHE_TIME = now
-            return [dict(row) for row in rows]
-        else:
-            rows = await db.fetch(
-                "SELECT * FROM payment_wallets ORDER BY sort_order ASC, id ASC"
-            )
-            _WALLETS_CACHE = [dict(row) for row in rows]
-            _WALLETS_CACHE_TIME = now
-            return [dict(row) for row in rows]
+    all_rows = await _db_read(lambda db: db.fetch("SELECT * FROM payment_wallets ORDER BY sort_order ASC, id ASC"))
+    _WALLETS_CACHE = [dict(row) for row in all_rows]
+    _WALLETS_CACHE_TIME = now
+    if active_only:
+        return [dict(w) for w in _WALLETS_CACHE if w.get("is_active") == 1]
+    return [dict(w) for w in _WALLETS_CACHE]
 
 async def add_payment_wallet(network: str, address: str, label: str = "") -> dict:
     async with pool.acquire() as db:
@@ -631,9 +742,8 @@ async def update_payment_wallet(
 
 
 async def get_setting(key: str, default: str = "") -> str:
-    async with pool.acquire() as db:
-        value = await db.fetchval("SELECT value FROM app_settings WHERE key = $1", key)
-        return value if value is not None else default
+    value = await _db_read(lambda db: db.fetchval("SELECT value FROM app_settings WHERE key = $1", key))
+    return value if value is not None else default
 
 
 async def set_setting(key: str, value: str):
@@ -647,22 +757,31 @@ async def set_setting(key: str, value: str):
         invalidate_cache("settings")
 
 
+# Alias for handlers calling db.update_setting(...)
+update_setting = set_setting
+
+
 async def get_referral_settings() -> dict:
     global _SETTINGS_CACHE, _SETTINGS_CACHE_TIME
     now = time.monotonic()
     if _SETTINGS_CACHE is not None and (now - _SETTINGS_CACHE_TIME) < CACHE_TTL:
         return dict(_SETTINGS_CACHE)
-    bonus_multiplier_raw = await get_setting("referral_bonus_multiplier", "1.0")
-    extension_days_raw = await get_setting("referral_join_extension_days", "30")
-    headline = await get_setting("referral_headline_ru", "🏰 Имперская партнерская программа")
+
+    rows = await _db_read(lambda db: db.fetch(
+        "SELECT key, value FROM app_settings WHERE key = ANY($1::text[])",
+        ["referral_bonus_multiplier", "referral_join_extension_days", "referral_headline_ru"]
+    ))
+    values = {r["key"]: r["value"] for r in rows}
     try:
-        bonus_multiplier = float(bonus_multiplier_raw)
+        bonus_multiplier = float(values.get("referral_bonus_multiplier", "1.0"))
     except ValueError:
         bonus_multiplier = 1.0
     try:
-        join_extension_days = int(extension_days_raw)
+        join_extension_days = int(values.get("referral_join_extension_days", "30"))
     except ValueError:
         join_extension_days = 30
+    headline = values.get("referral_headline_ru", "🏰 Имперская партнерская программа")
+
     _SETTINGS_CACHE = {
         "bonus_multiplier": bonus_multiplier,
         "join_extension_days": join_extension_days,
@@ -692,16 +811,16 @@ async def get_packages(active_only: bool = True) -> list[dict]:
     now = time.monotonic()
     if _PACKAGES_CACHE is not None and (now - _PACKAGES_CACHE_TIME) < CACHE_TTL:
         if active_only:
-            return [p for p in _PACKAGES_CACHE if p.get("is_active") == 1]
-        return list(_PACKAGES_CACHE)
+            return [dict(p) for p in _PACKAGES_CACHE if p.get("is_active") == 1]
+        return [dict(p) for p in _PACKAGES_CACHE]
 
-    async with pool.acquire() as db:
-        rows = await db.fetch("SELECT * FROM packages ORDER BY sort_order ASC, price ASC")
-        _PACKAGES_CACHE = [dict(row) for row in rows]
-        _PACKAGES_CACHE_TIME = now
-        if active_only:
-            return [p for p in _PACKAGES_CACHE if p.get("is_active") == 1]
-        return list(_PACKAGES_CACHE)
+    rows = await _db_read(lambda db: db.fetch("SELECT * FROM packages ORDER BY sort_order ASC, price ASC"))
+    _PACKAGES_CACHE = [dict(row) for row in rows]
+    _PACKAGES_CACHE_TIME = now
+    if active_only:
+        return [dict(p) for p in _PACKAGES_CACHE if p.get("is_active") == 1]
+    return [dict(p) for p in _PACKAGES_CACHE]
+
 
 async def get_package(package_id: int) -> dict | None:
     global _PACKAGES_CACHE, _PACKAGES_CACHE_TIME
@@ -709,10 +828,9 @@ async def get_package(package_id: int) -> dict | None:
     if _PACKAGES_CACHE is not None and (now - _PACKAGES_CACHE_TIME) < CACHE_TTL:
         for p in _PACKAGES_CACHE:
             if p.get("id") == package_id:
-                return p
-    async with pool.acquire() as db:
-        row = await db.fetchrow("SELECT * FROM packages WHERE id = $1", package_id)
-        return dict(row) if row else None
+                return dict(p)
+    row = await _db_read(lambda db: db.fetchrow("SELECT * FROM packages WHERE id = $1", package_id))
+    return dict(row) if row else None
 
 async def create_package(
     name: str,
@@ -778,23 +896,17 @@ async def delete_package(package_id: int):
 
 
 async def get_package_sales_stats(package_id: int) -> dict:
-    async with pool.acquire() as db:
-        count = await db.fetchval(
-            "SELECT COUNT(*) FROM purchases WHERE package_id = $1 AND status = 'confirmed'",
-            package_id
-        )
-        total = await db.fetchval(
-            "SELECT COALESCE(SUM(amount), 0.0) FROM purchases WHERE package_id = $1 AND status = 'confirmed'",
-            package_id
-        )
-        return {"count": count or 0, "total": float(total or 0.0)}
+    row = await _db_read(lambda db: db.fetchrow(
+        "SELECT COUNT(*) AS cnt, COALESCE(SUM(amount), 0.0) AS total FROM purchases WHERE package_id = $1 AND status = 'confirmed'",
+        package_id
+    ))
+    return {"count": (row["cnt"] if row else 0) or 0, "total": float((row["total"] if row else 0.0) or 0.0)}
 
 
 async def get_broadcast_target_users() -> list[int]:
     """Return all active (non-blocked) telegram user IDs for broadcast."""
-    async with pool.acquire() as db:
-        rows = await db.fetch("SELECT telegram_id FROM users WHERE is_blocked = 0 ORDER BY id ASC")
-        return [r["telegram_id"] for r in rows]
+    rows = await _db_read(lambda db: db.fetch("SELECT telegram_id FROM users WHERE is_blocked = 0 ORDER BY id ASC"))
+    return [r["telegram_id"] for r in rows]
 
 # Alias for compatibility with admin broadcast handlers
 get_broadcast_user_ids = get_broadcast_target_users
@@ -805,118 +917,145 @@ get_broadcast_user_ids = get_broadcast_target_users
 
 async def create_purchase(user_id: int, package_id: int, amount: float) -> int | None:
     async with pool.acquire() as db:
-        user = await db.fetchrow("SELECT wallet_address FROM users WHERE id = $1", user_id)
-        if not user or not user["wallet_address"]:
-            return None
         purchase_id = await db.fetchval(
-            "INSERT INTO purchases (user_id, package_id, amount, status) VALUES ($1, $2, $3, 'pending') RETURNING id",
+            """INSERT INTO purchases (user_id, package_id, amount, status)
+               SELECT $1, $2, $3, 'pending'
+               FROM users
+               WHERE id = $1 AND wallet_address IS NOT NULL AND wallet_address <> ''
+               RETURNING id""",
             user_id, package_id, amount
         )
+        if purchase_id:
+            _USER_PURCHASES_CACHE.pop(user_id, None)
         return purchase_id
 
+
 async def get_purchase(purchase_id: int) -> dict | None:
-    async with pool.acquire() as db:
-        row = await db.fetchrow(
-            """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji, 
-                      pkg.duration_days, pkg.daily_percent as package_daily_percent,
-                      pkg.referral_percent as package_referral_percent,
-                      u.telegram_id, u.username, u.full_name as user_name, u.wallet_address
-               FROM purchases p 
-               JOIN packages pkg ON p.package_id = pkg.id
-               JOIN users u ON p.user_id = u.id
-               WHERE p.id = $1""",
-            purchase_id
-        )
-        return dict(row) if row else None
+    row = await _db_read(lambda db: db.fetchrow(
+        """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji,
+                  pkg.duration_days, pkg.daily_percent as package_daily_percent,
+                  pkg.referral_percent as package_referral_percent,
+                  u.telegram_id, u.username, u.full_name as user_name, u.wallet_address
+           FROM purchases p
+           JOIN packages pkg ON p.package_id = pkg.id
+           JOIN users u ON p.user_id = u.id
+           WHERE p.id = $1""",
+        purchase_id
+    ))
+    return dict(row) if row else None
+
 
 async def update_purchase_proof(purchase_id: int, file_id: str):
     async with pool.acquire() as db:
-        await db.execute(
-            "UPDATE purchases SET payment_proof = $1 WHERE id = $2",
+        uid = await db.fetchval(
+            "UPDATE purchases SET payment_proof = $1 WHERE id = $2 RETURNING user_id",
             file_id, purchase_id
         )
+        if uid:
+            _USER_PURCHASES_CACHE.pop(uid, None)
+
 
 async def confirm_purchase(purchase_id: int, duration_days: int = 0, daily_percent: float = 0.0) -> bool:
     """Confirm a purchase and set it to infinite/perpetual status (expires_at = NULL).
     Guarantees user has a linked payout wallet before confirming."""
     async with pool.acquire() as db:
         row = await db.fetchrow(
-            """SELECT u.wallet_address FROM purchases p
-               JOIN users u ON p.user_id = u.id
-               WHERE p.id = $1""",
-            purchase_id
-        )
-        if not row or not row["wallet_address"]:
-            return False
-
-        await db.execute(
-            """UPDATE purchases 
-               SET status = 'confirmed', 
+            """UPDATE purchases p
+               SET status = 'confirmed',
                    confirmed_at = CURRENT_TIMESTAMP,
                    expires_at = NULL,
                    daily_percent = $1,
                    accrued_until = CURRENT_DATE - INTERVAL '1 day'
-               WHERE id = $2""",
+               FROM users u
+               WHERE p.id = $2
+                 AND p.user_id = u.id
+                 AND u.wallet_address IS NOT NULL
+                 AND u.wallet_address <> ''
+               RETURNING p.user_id, u.referrer_id""",
             daily_percent, purchase_id
         )
+        if not row:
+            return False
+        invalidate_user_cache(user_id=row["user_id"])
+        if row["referrer_id"]:
+            invalidate_user_cache(user_id=row["referrer_id"])
         return True
+
 
 async def reject_purchase(purchase_id: int, note: str = ""):
     async with pool.acquire() as db:
-        await db.execute(
-            "UPDATE purchases SET status = 'rejected', admin_note = $1 WHERE id = $2 AND status = 'pending'",
+        uid = await db.fetchval(
+            "UPDATE purchases SET status = 'rejected', admin_note = $1 WHERE id = $2 AND status = 'pending' RETURNING user_id",
             note, purchase_id
         )
+        if uid:
+            _USER_PURCHASES_CACHE.pop(uid, None)
+
 
 async def get_pending_purchases() -> list[dict]:
-    async with pool.acquire() as db:
-        rows = await db.fetch(
-            """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji,
-                      u.telegram_id, u.username, u.full_name as user_name, u.wallet_address
-               FROM purchases p
-               JOIN packages pkg ON p.package_id = pkg.id
-               JOIN users u ON p.user_id = u.id
-               WHERE p.status = 'pending'
-               ORDER BY p.created_at ASC"""
-        )
-        return [dict(row) for row in rows]
+    rows = await _db_read(lambda db: db.fetch(
+        """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji,
+                  u.telegram_id, u.username, u.full_name as user_name, u.wallet_address
+           FROM purchases p
+           JOIN packages pkg ON p.package_id = pkg.id
+           JOIN users u ON p.user_id = u.id
+           WHERE p.status = 'pending'
+           ORDER BY p.created_at ASC"""
+    ))
+    return [dict(row) for row in rows]
+
 
 async def get_user_purchases(user_id: int) -> list[dict]:
-    async with pool.acquire() as db:
-        rows = await db.fetch(
-            """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji
-               FROM purchases p
-               JOIN packages pkg ON p.package_id = pkg.id
-               WHERE p.user_id = $1
-               ORDER BY p.created_at DESC""",
-            user_id
-        )
-        return [dict(row) for row in rows]
+    now = time.monotonic()
+    cached = _USER_PURCHASES_CACHE.get(user_id)
+    if cached is not None and (now - cached[0]) < USER_VIEW_TTL:
+        return [dict(r) for r in cached[1]]
+
+    rows = await _db_read(lambda db: db.fetch(
+        """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji
+           FROM purchases p
+           JOIN packages pkg ON p.package_id = pkg.id
+           WHERE p.user_id = $1
+           ORDER BY p.created_at DESC""",
+        user_id
+    ))
+    result = [dict(row) for row in rows]
+    _trim_cache(_USER_PURCHASES_CACHE)
+    _USER_PURCHASES_CACHE[user_id] = (now, result)
+    return [dict(r) for r in result]
+
 
 async def get_user_pending_purchases(user_id: int) -> list[dict]:
-    async with pool.acquire() as db:
-        rows = await db.fetch(
-            """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji
-               FROM purchases p
-               JOIN packages pkg ON p.package_id = pkg.id
-               WHERE p.user_id = $1 AND p.status = 'pending'
-               ORDER BY p.created_at DESC""",
-            user_id
-        )
-        return [dict(row) for row in rows]
+    rows = await _db_read(lambda db: db.fetch(
+        """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji
+           FROM purchases p
+           JOIN packages pkg ON p.package_id = pkg.id
+           WHERE p.user_id = $1 AND p.status = 'pending'
+           ORDER BY p.created_at DESC""",
+        user_id
+    ))
+    return [dict(row) for row in rows]
+
 
 async def get_user_active_packages(user_id: int) -> list[dict]:
-    async with pool.acquire() as db:
-        rows = await db.fetch(
-            """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji, pkg.features,
-                      pkg.daily_percent AS package_daily_percent
-               FROM purchases p
-               JOIN packages pkg ON p.package_id = pkg.id
-               WHERE p.user_id = $1 AND p.status = 'confirmed' AND (p.expires_at IS NULL OR p.expires_at > CURRENT_TIMESTAMP)
-               ORDER BY p.confirmed_at DESC""",
-            user_id
-        )
-        return [dict(row) for row in rows]
+    now = time.monotonic()
+    cached = _USER_ACTIVE_PKGS_CACHE.get(user_id)
+    if cached is not None and (now - cached[0]) < USER_VIEW_TTL:
+        return [dict(r) for r in cached[1]]
+
+    rows = await _db_read(lambda db: db.fetch(
+        """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji, pkg.features,
+                  pkg.daily_percent AS package_daily_percent
+           FROM purchases p
+           JOIN packages pkg ON p.package_id = pkg.id
+           WHERE p.user_id = $1 AND p.status = 'confirmed' AND (p.expires_at IS NULL OR p.expires_at > CURRENT_TIMESTAMP)
+           ORDER BY p.confirmed_at DESC""",
+        user_id
+    ))
+    result = [dict(row) for row in rows]
+    _trim_cache(_USER_ACTIVE_PKGS_CACHE)
+    _USER_ACTIVE_PKGS_CACHE[user_id] = (now, result)
+    return [dict(r) for r in result]
 
 async def accrue_daily_rewards() -> dict:
     """Accrue daily reward credits for active confirmed purchases once per day (infinite contracts) in high-speed batches."""
@@ -1011,6 +1150,7 @@ async def accrue_daily_rewards() -> dict:
                        VALUES ($1, $2, $3, $4)""",
                     tx_inserts
                 )
+                invalidate_cache("users")
 
             return {
                 "items": count,
@@ -1091,6 +1231,7 @@ async def mark_payout_run_paid(run_id: int):
                     tx_inserts
                 )
                 await db.execute("UPDATE payout_items SET status = 'paid' WHERE payout_run_id = $1", run_id)
+                invalidate_cache("users")
             await db.execute(
                 "UPDATE payout_runs SET status = 'paid', paid_at = CURRENT_TIMESTAMP WHERE id = $1",
                 run_id
@@ -1191,7 +1332,34 @@ async def reset_database_for_launch():
     """Delete old users/orders/transactions/payouts while keeping seeded packages."""
     async with pool.acquire() as db:
         async with db.transaction():
-            await db.execute("TRUNCATE payout_items, payout_runs, transactions, purchases, users RESTART IDENTITY CASCADE")
+            await db.execute(
+                "TRUNCATE support_messages, support_tickets, payout_items, payout_runs, transactions, purchases, users RESTART IDENTITY CASCADE"
+            )
+            await db.execute("""
+                DO $$
+                DECLARE
+                    seq_name TEXT;
+                    rec RECORD;
+                BEGIN
+                    FOR rec IN
+                        SELECT * FROM (VALUES
+                            ('users', 14250),
+                            ('purchases', 28430),
+                            ('support_tickets', 19350),
+                            ('transactions', 45200),
+                            ('payout_runs', 1280),
+                            ('payout_items', 5420),
+                            ('support_messages', 38100)
+                        ) AS t(tbl, start_val)
+                    LOOP
+                        seq_name := pg_get_serial_sequence(rec.tbl, 'id');
+                        IF seq_name IS NOT NULL THEN
+                            PERFORM setval(seq_name, rec.start_val, false);
+                        END IF;
+                    END LOOP;
+                END $$;
+            """)
+    invalidate_cache("users")
 
 # ═══════════════════════════════════════════
 # TRANSACTION OPERATIONS
@@ -1203,51 +1371,68 @@ async def create_transaction(user_id: int, amount: float, tx_type: str, descript
             "INSERT INTO transactions (user_id, amount, type, description) VALUES ($1, $2, $3, $4)",
             user_id, amount, tx_type, description
         )
+    _USER_TXS_CACHE.pop(user_id, None)
+    if tx_type == "referral_bonus":
+        _USER_REF_STATS_CACHE.pop(user_id, None)
+
 
 async def get_user_transactions(user_id: int, limit: int = 20) -> list[dict]:
-    async with pool.acquire() as db:
-        rows = await db.fetch(
-            "SELECT * FROM transactions WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2",
-            user_id, limit
-        )
-        return [dict(row) for row in rows]
+    now = time.monotonic()
+    cached = _USER_TXS_CACHE.get(user_id)
+    if cached is not None and (now - cached[0]) < USER_VIEW_TTL and cached[1] >= limit:
+        return [dict(r) for r in cached[2][:limit]]
+
+    rows = await _db_read(lambda db: db.fetch(
+        "SELECT * FROM transactions WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2",
+        user_id, limit
+    ))
+    result = [dict(row) for row in rows]
+    _trim_cache(_USER_TXS_CACHE)
+    _USER_TXS_CACHE[user_id] = (now, limit, result)
+    return [dict(r) for r in result]
 
 # ═══════════════════════════════════════════
 # STATISTICS
 # ═══════════════════════════════════════════
 
 async def get_stats() -> dict:
-    async with pool.acquire() as db:
-        users_count = await db.fetchval("SELECT COUNT(*) FROM users")
-        purchases_total = await db.fetchval("SELECT COALESCE(SUM(amount), 0) FROM purchases WHERE status = 'confirmed'")
-        purchases_count = await db.fetchval("SELECT COUNT(*) FROM purchases WHERE status = 'confirmed'")
-        pending_count = await db.fetchval("SELECT COUNT(*) FROM purchases WHERE status = 'pending'")
-        today_users = await db.fetchval("SELECT COUNT(*) FROM users WHERE DATE(created_at) = CURRENT_DATE")
-        payable_total = await db.fetchval("""
-            SELECT COALESCE(SUM(balance), 0)
+    row = await _db_read(lambda db: db.fetchrow("""
+        SELECT
+            u_stats.users_count,
+            u_stats.today_users,
+            u_stats.payable_total,
+            u_stats.payable_users,
+            u_stats.missing_wallet_users,
+            p_stats.purchases_total,
+            p_stats.purchases_count,
+            p_stats.pending_count
+        FROM (
+            SELECT
+                COUNT(*) AS users_count,
+                COUNT(*) FILTER (WHERE DATE(created_at) = CURRENT_DATE) AS today_users,
+                COALESCE(SUM(balance) FILTER (WHERE balance > 0 AND wallet_address IS NOT NULL AND wallet_address <> ''), 0) AS payable_total,
+                COUNT(*) FILTER (WHERE balance > 0 AND wallet_address IS NOT NULL AND wallet_address <> '') AS payable_users,
+                COUNT(*) FILTER (WHERE balance > 0 AND (wallet_address IS NULL OR wallet_address = '')) AS missing_wallet_users
             FROM users
-            WHERE balance > 0 AND wallet_address IS NOT NULL AND wallet_address <> ''
-        """)
-        payable_users = await db.fetchval("""
-            SELECT COUNT(*)
-            FROM users
-            WHERE balance > 0 AND wallet_address IS NOT NULL AND wallet_address <> ''
-        """)
-        missing_wallet_users = await db.fetchval("""
-            SELECT COUNT(*)
-            FROM users
-            WHERE balance > 0 AND (wallet_address IS NULL OR wallet_address = '')
-        """)
-        return {
-            "users_count": users_count,
-            "purchases_total": purchases_total,
-            "purchases_count": purchases_count,
-            "pending_count": pending_count,
-            "today_users": today_users,
-            "payable_total": payable_total,
-            "payable_users": payable_users,
-            "missing_wallet_users": missing_wallet_users,
-        }
+        ) u_stats
+        CROSS JOIN (
+            SELECT
+                COALESCE(SUM(amount) FILTER (WHERE status = 'confirmed'), 0) AS purchases_total,
+                COUNT(*) FILTER (WHERE status = 'confirmed') AS purchases_count,
+                COUNT(*) FILTER (WHERE status = 'pending') AS pending_count
+            FROM purchases
+        ) p_stats
+    """))
+    return {
+        "users_count": row["users_count"] if row else 0,
+        "purchases_total": row["purchases_total"] if row else 0,
+        "purchases_count": row["purchases_count"] if row else 0,
+        "pending_count": row["pending_count"] if row else 0,
+        "today_users": row["today_users"] if row else 0,
+        "payable_total": row["payable_total"] if row else 0,
+        "payable_users": row["payable_users"] if row else 0,
+        "missing_wallet_users": row["missing_wallet_users"] if row else 0,
+    }
 
 # ═══════════════════════════════════════════
 # SUPPORT TICKET OPERATIONS
@@ -1287,40 +1472,40 @@ async def add_ticket_message(ticket_id: int, sender_type: str, sender_id: int, m
             """, new_status, ticket_id)
 
 async def get_support_ticket(ticket_id: int) -> dict | None:
-    async with pool.acquire() as db:
-        row = await db.fetchrow("""
-            SELECT t.*, COALESCE(u.full_name, 'Пользователь') as user_name, u.username
-            FROM support_tickets t
-            LEFT JOIN users u ON t.user_id = u.id
-            WHERE t.id = $1
-        """, ticket_id)
-        return dict(row) if row else None
+    row = await _db_read(lambda db: db.fetchrow("""
+        SELECT t.*, COALESCE(u.full_name, 'Пользователь') as user_name, u.username
+        FROM support_tickets t
+        LEFT JOIN users u ON t.user_id = u.id
+        WHERE t.id = $1
+    """, ticket_id))
+    return dict(row) if row else None
+
 
 async def get_ticket_messages(ticket_id: int) -> list[dict]:
-    async with pool.acquire() as db:
-        rows = await db.fetch("""
-            SELECT * FROM support_messages
-            WHERE ticket_id = $1
-            ORDER BY created_at ASC
-        """, ticket_id)
-        return [dict(row) for row in rows]
+    rows = await _db_read(lambda db: db.fetch("""
+        SELECT * FROM support_messages
+        WHERE ticket_id = $1
+        ORDER BY created_at ASC
+    """, ticket_id))
+    return [dict(row) for row in rows]
+
 
 async def get_user_open_tickets(user_id: int) -> list[dict]:
-    async with pool.acquire() as db:
-        rows = await db.fetch("""
-            SELECT * FROM support_tickets
-            WHERE user_id = $1 AND status != 'closed'
-            ORDER BY updated_at DESC
-        """, user_id)
-        return [dict(row) for row in rows]
+    rows = await _db_read(lambda db: db.fetch("""
+        SELECT * FROM support_tickets
+        WHERE user_id = $1 AND status != 'closed'
+        ORDER BY updated_at DESC
+    """, user_id))
+    return [dict(row) for row in rows]
+
 
 async def close_support_ticket(ticket_id: int):
     async with pool.acquire() as db:
         await db.execute("UPDATE support_tickets SET status = 'closed', updated_at = CURRENT_TIMESTAMP WHERE id = $1", ticket_id)
 
+
 async def get_open_tickets_count() -> int:
-    async with pool.acquire() as db:
-        return await db.fetchval("SELECT COUNT(*) FROM support_tickets WHERE status = 'open'")
+    return await _db_read(lambda db: db.fetchval("SELECT COUNT(*) FROM support_tickets WHERE status = 'open'"))
 
 
 # ═══════════════════════════════════════════
@@ -1328,41 +1513,52 @@ async def get_open_tickets_count() -> int:
 # ═══════════════════════════════════════════
 
 async def get_cleanup_stats() -> dict:
-    """Retrieve statistics about tables that can be cleaned vs critical preserved data."""
-    async with pool.acquire() as db:
-        users_count = await db.fetchval("SELECT COUNT(*) FROM users")
-        confirmed_contracts = await db.fetchval("SELECT COUNT(*) FROM purchases WHERE status = 'confirmed'")
-        transactions_count = await db.fetchval("SELECT COUNT(*) FROM transactions")
+    """Retrieve statistics about tables that can be cleaned vs critical preserved data in one round-trip."""
+    row = await _db_read(lambda db: db.fetchrow("""
+        SELECT
+            (SELECT COUNT(*) FROM users) AS users_count,
+            (SELECT COUNT(*) FROM transactions) AS transactions_count,
+            (SELECT COUNT(*) FROM support_messages) AS support_messages,
+            (SELECT COUNT(*) FROM support_tickets WHERE status = 'closed') AS closed_tickets,
+            (SELECT COUNT(*) FROM payout_runs WHERE status = 'paid' AND created_at < CURRENT_TIMESTAMP - INTERVAL '14 days') AS old_paid_payout_runs,
+            p.confirmed_contracts,
+            p.rejected_purchases,
+            p.abandoned_purchases,
+            p.old_proofs
+        FROM (
+            SELECT
+                COUNT(*) FILTER (WHERE status = 'confirmed') AS confirmed_contracts,
+                COUNT(*) FILTER (WHERE status = 'rejected') AS rejected_purchases,
+                COUNT(*) FILTER (WHERE status = 'pending' AND created_at < CURRENT_TIMESTAMP - INTERVAL '1 day') AS abandoned_purchases,
+                COUNT(*) FILTER (WHERE status = 'confirmed' AND payment_proof IS NOT NULL AND confirmed_at < CURRENT_TIMESTAMP - INTERVAL '1 day') AS old_proofs
+            FROM purchases
+        ) p
+    """))
+    users_count = row["users_count"] if row else 0
+    confirmed_contracts = row["confirmed_contracts"] if row else 0
+    transactions_count = row["transactions_count"] if row else 0
+    closed_tickets = row["closed_tickets"] if row else 0
+    support_msgs_count = row["support_messages"] if row else 0
+    rejected_purchases = row["rejected_purchases"] if row else 0
+    abandoned_purchases = row["abandoned_purchases"] if row else 0
+    old_proofs = row["old_proofs"] if row else 0
+    old_paid_payout_runs = row["old_paid_payout_runs"] if row else 0
 
-        # Clutter items:
-        closed_tickets = await db.fetchval("SELECT COUNT(*) FROM support_tickets WHERE status = 'closed'")
-        support_msgs_count = await db.fetchval("SELECT COUNT(*) FROM support_messages")
-        rejected_purchases = await db.fetchval("SELECT COUNT(*) FROM purchases WHERE status = 'rejected'")
-        abandoned_purchases = await db.fetchval(
-            "SELECT COUNT(*) FROM purchases WHERE status = 'pending' AND created_at < CURRENT_TIMESTAMP - INTERVAL '1 day'"
-        )
-        old_proofs = await db.fetchval(
-            "SELECT COUNT(*) FROM purchases WHERE status = 'confirmed' AND payment_proof IS NOT NULL AND confirmed_at < CURRENT_TIMESTAMP - INTERVAL '1 day'"
-        )
-        old_paid_payout_runs = await db.fetchval(
-            "SELECT COUNT(*) FROM payout_runs WHERE status = 'paid' AND created_at < CURRENT_TIMESTAMP - INTERVAL '14 days'"
-        )
-
-        return {
-            "users_count": users_count or 0,
-            "active_contracts_count": confirmed_contracts or 0,
-            "confirmed_contracts": confirmed_contracts or 0,
-            "transactions_count": transactions_count or 0,
-            "closed_tickets": closed_tickets or 0,
-            "support_messages": support_msgs_count or 0,
-            "support_msgs_count": support_msgs_count or 0,
-            "rejected_purchases": rejected_purchases or 0,
-            "abandoned_purchases": abandoned_purchases or 0,
-            "old_payment_proofs": old_proofs or 0,
-            "old_proofs": old_proofs or 0,
-            "old_payout_runs": old_paid_payout_runs or 0,
-            "old_paid_payout_runs": old_paid_payout_runs or 0,
-        }
+    return {
+        "users_count": users_count or 0,
+        "active_contracts_count": confirmed_contracts or 0,
+        "confirmed_contracts": confirmed_contracts or 0,
+        "transactions_count": transactions_count or 0,
+        "closed_tickets": closed_tickets or 0,
+        "support_messages": support_msgs_count or 0,
+        "support_msgs_count": support_msgs_count or 0,
+        "rejected_purchases": rejected_purchases or 0,
+        "abandoned_purchases": abandoned_purchases or 0,
+        "old_payment_proofs": old_proofs or 0,
+        "old_proofs": old_proofs or 0,
+        "old_payout_runs": old_paid_payout_runs or 0,
+        "old_paid_payout_runs": old_paid_payout_runs or 0,
+    }
 
 async def cleanup_support_history(days: int = 0) -> dict:
     """Clean closed support tickets and their messages older than `days` days."""
@@ -1415,6 +1611,7 @@ async def cleanup_rejected_and_abandoned_purchases(abandoned_days: int = 1) -> d
             SELECT COUNT(*) FROM deleted
         """, abandoned_days)
 
+        _USER_PURCHASES_CACHE.clear()
         return {
             "deleted_rejected": deleted_rejected or 0,
             "deleted_abandoned": deleted_abandoned or 0
