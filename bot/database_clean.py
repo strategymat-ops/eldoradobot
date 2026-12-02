@@ -28,10 +28,10 @@ _USER_PURCHASES_CACHE: dict[int, tuple[float, list[dict]]] = {}
 _USER_TXS_CACHE: dict[int, tuple[float, list[dict]]] = {}
 _USER_REF_STATS_CACHE: dict[int, tuple[float, dict]] = {}
 
-CACHE_TTL = 300.0        # 5 min for catalog/wallets/settings (invalidated immediately on edit)
-USER_CACHE_TTL = 60.0    # 60s TTL for user profile (invalidated immediately on any user write)
-USER_VIEW_TTL = 30.0     # 30s TTL for active packages / txs / purchases / referral stats
-MAX_USER_CACHE = 1000    # Bounded cap so Alwaysdata RAM stays tiny
+CACHE_TTL = 3600.0        # 1h for catalog/wallets/settings (invalidated immediately on edit)
+USER_CACHE_TTL = 3600.0   # 1h write-through TTL for user profile (invalidated immediately on any write)
+USER_VIEW_TTL = 1800.0    # 30m write-through TTL for active packages / txs / purchases / referral stats
+MAX_USER_CACHE = 1000     # Bounded cap so Alwaysdata RAM stays tiny
 
 _TRANSIENT_DB_ERRORS = (
     asyncpg.ConnectionDoesNotExistError,
@@ -428,6 +428,26 @@ async def seed_packages():
                 is_active = 1
         """, packages)
     invalidate_cache("packages")
+
+
+async def warm_cache():
+    """Pre-warm in-memory caches at startup while Neon DB is already active."""
+    async def _load_users():
+        rows = await _db_read(lambda db: db.fetch("SELECT * FROM users ORDER BY id DESC LIMIT 250"))
+        for r in reversed(rows):
+            _cache_user(dict(r))
+        return len(rows)
+
+    pkgs, wallets, _, users_cnt = await asyncio.gather(
+        get_packages(active_only=False),
+        get_payment_wallets(active_only=False),
+        get_referral_settings(),
+        _load_users(),
+    )
+    logger.info(
+        "Cache warmed: %d users, %d packages, %d payment wallets",
+        users_cnt, len(pkgs), len(wallets),
+    )
 
 
 # ═══════════════════════════════════════════

@@ -21,7 +21,7 @@ from aiogram.client.default import DefaultBotProperties
 
 from bot.config import BOT_TOKEN, DATABASE_URL
 from bot import database as db_module
-from bot.database import init_db, seed_packages
+from bot.database import init_db, seed_packages, warm_cache
 from bot.handlers import start, packages, profile, referral, admin, support, fallback
 
 _LOCK_FILE_HANDLE = None
@@ -248,7 +248,8 @@ async def main():
     try:
         await init_db()
         await seed_packages()
-        logger.info("Database initialized, indexes verified, and packages synced successfully!")
+        await warm_cache()
+        logger.info("Database initialized, indexes verified, packages synced, and cache warmed successfully!")
     except Exception as e:
         logger.critical("Failed to initialize database: %s", e, exc_info=True)
         sys.exit(1)
