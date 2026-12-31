@@ -429,7 +429,7 @@ async def seed_packages():
                 sort_order = EXCLUDED.sort_order,
                 is_active = 1
         """, packages)
-        # Seed free starter coin once without overwriting admin edits (fixed_daily_amount, etc.)
+        # Seed free starter coin once without overwriting custom admin edits
         await db.execute("""
             INSERT INTO packages (
                 name, emoji, description, price, duration_days, features,
@@ -437,12 +437,20 @@ async def seed_packages():
             )
             VALUES (
                 '🏺 As', '🏺',
-                'Ас. Бесплатная стартовая монета из фонда PancakeSwap (для активации нужен скриншот 500+ USDT BEP-20 на кошельке, 1 раз). / As. Free starter coin from our PancakeSwap fund (requires screenshot of 500+ USDT BEP-20 balance, 1 per user). / Asse. Moneta iniziale gratuita dal fondo PancakeSwap (richiede screenshot con 500+ USDT BEP-20, 1 per utente).',
+                'Ас. Единовременная выплата 500 USDT из фонда PancakeSwap для пользователей со скриншотом 500+ USDT (BEP-20), 1 раз. / As. One-time 500 USDT payout from our PancakeSwap fund (requires 500+ USDT BEP-20 screenshot, 1 per user). / Asse. Pagamento unico di 500 USDT dal fondo PancakeSwap (richiede screenshot 500+ USDT BEP-20, 1 per utente).',
                 0.0, 0,
-                '🎁 Монета: Бесплатно (фонд PancakeSwap)\n📈 Ежедневно: +0.25 USDT/день\n🛡 Верификация: скриншот 500+ USDT (BEP-20)\n📥 Выплаты: автоматически каждые 24 часа\n⏱ Срок: ♾ Бессрочно\n👤 Лимит: 1 раз на человека',
-                0.0, 0.25, 0.0, 0, 1
+                '🎁 Монета: Бесплатно (фонд PancakeSwap)\n💰 Выплата: 500 USDT (единовременно)\n🛡 Верификация: скриншот 500+ USDT (BEP-20)\n👤 Лимит: 1 раз на человека',
+                0.0, 500.0, 0.0, 0, 1
             )
             ON CONFLICT (name) DO NOTHING
+        """)
+        # Migrate previous default 0.25 -> 500.0 if admin hasn't customized it
+        await db.execute("""
+            UPDATE packages
+            SET fixed_daily_amount = 500.0,
+                description = 'Ас. Единовременная выплата 500 USDT из фонда PancakeSwap для пользователей со скриншотом 500+ USDT (BEP-20), 1 раз. / As. One-time 500 USDT payout from our PancakeSwap fund (requires 500+ USDT BEP-20 screenshot, 1 per user). / Asse. Pagamento unico di 500 USDT dal fondo PancakeSwap (richiede screenshot 500+ USDT BEP-20, 1 per utente).',
+                features = '🎁 Монета: Бесплатно (фонд PancakeSwap)\n💰 Выплата: 500 USDT (единовременно)\n🛡 Верификация: скриншот 500+ USDT (BEP-20)\n👤 Лимит: 1 раз на человека'
+            WHERE name = '🏺 As' AND fixed_daily_amount = 0.25
         """)
     invalidate_cache("packages")
 
@@ -1023,7 +1031,8 @@ async def confirm_purchase(
                    expires_at = NULL,
                    daily_percent = $1,
                    fixed_daily_amount = $2,
-                   accrued_until = CURRENT_DATE - INTERVAL '1 day'
+                   total_accrued = CASE WHEN p.amount <= 0 THEN $2 ELSE p.total_accrued END,
+                   accrued_until = CASE WHEN p.amount <= 0 THEN CURRENT_DATE ELSE CURRENT_DATE - INTERVAL '1 day' END
                FROM users u
                WHERE p.id = $3
                  AND p.user_id = u.id
@@ -1136,10 +1145,8 @@ async def accrue_daily_rewards() -> dict:
                 WHERE p.status = 'confirmed'
                   AND (p.expires_at IS NULL OR p.expires_at::date >= CURRENT_DATE)
                   AND (p.accrued_until IS NULL OR p.accrued_until < CURRENT_DATE)
-                  AND (
-                      (p.amount > 0 AND COALESCE(NULLIF(p.daily_percent, 0), pkg.daily_percent, 15.0) > 0)
-                      OR COALESCE(NULLIF(p.fixed_daily_amount, 0), pkg.fixed_daily_amount, 0.0) > 0
-                  )
+                  AND p.amount > 0
+                  AND COALESCE(NULLIF(p.daily_percent, 0), pkg.daily_percent, 15.0) > 0
             """)
 
             if not rows:
@@ -1161,10 +1168,7 @@ async def accrue_daily_rewards() -> dict:
                 days = (row["accrue_to"] - from_date).days
                 if days <= 0:
                     days = 1
-                if float(row["amount"]) > 0 and float(row["daily_percent"]) > 0:
-                    daily_amount = float(row["amount"]) * float(row["daily_percent"]) / 100
-                else:
-                    daily_amount = float(row["fixed_daily_amount"] or 0.0)
+                daily_amount = float(row["amount"]) * float(row["daily_percent"]) / 100
                 amount = round(daily_amount * days, 8)
                 if amount <= 0:
                     continue
@@ -1314,16 +1318,13 @@ async def get_today_payout_registry() -> dict:
                    u.balance, u.total_earned, u.total_spent, u.referral_count, u.created_at,
                    COALESCE((
                        SELECT SUM(
-                           CASE
-                               WHEN p.amount > 0 AND COALESCE(NULLIF(p.daily_percent, 0), pkg.daily_percent, 0) > 0
-                                   THEN p.amount * COALESCE(NULLIF(p.daily_percent, 0), pkg.daily_percent, 0) / 100.0
-                               ELSE COALESCE(NULLIF(p.fixed_daily_amount, 0), pkg.fixed_daily_amount, 0.0)
-                           END
+                           p.amount * COALESCE(NULLIF(p.daily_percent, 0), pkg.daily_percent, 0) / 100.0
                        )
                        FROM purchases p
                        JOIN packages pkg ON p.package_id = pkg.id
                        WHERE p.user_id = u.id
                          AND p.status = 'confirmed'
+                         AND p.amount > 0
                          AND (p.expires_at IS NULL OR p.expires_at > CURRENT_TIMESTAMP)
                    ), 0.0) AS daily_yield,
                    COALESCE((

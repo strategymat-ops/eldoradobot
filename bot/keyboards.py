@@ -319,7 +319,7 @@ def admin_package_edit_kb(package_id: int, is_active: int = 1) -> InlineKeyboard
             InlineKeyboardButton(text="📈 %/день", callback_data=f"admin_pkg_edit:{package_id}:daily_percent"),
         ],
         [
-            InlineKeyboardButton(text="💰 Фикс. USDT/день", callback_data=f"admin_pkg_edit:{package_id}:fixed_daily_amount"),
+            InlineKeyboardButton(text="💰 Выплата (USDT)", callback_data=f"admin_pkg_edit:{package_id}:fixed_daily_amount"),
             InlineKeyboardButton(text="🎁 Реф %", callback_data=f"admin_pkg_edit:{package_id}:referral_percent"),
         ],
         [

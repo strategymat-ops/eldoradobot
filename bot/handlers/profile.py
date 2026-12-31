@@ -48,7 +48,7 @@ def _active_packages_text(active_packages: list[dict], lang: str) -> str:
             "it": "⏱ Durata: <b>♾ Illimitato (rendita a vita)</b>",
         }.get(lang, "⏱ Срок: <b>♾ Бессрочно</b>")
         rate_line = (
-            f"  ├─ 💎 Доход: <code>+{fixed_daily:.2f} USDT/день</code>\n"
+            f"  ├─ 🎁 Тип: <code>Единовременная выплата (1 раз)</code>\n"
             if amount <= 0 and fixed_daily > 0
             else f"  ├─ 📈 Ставка: <code>+{daily_percent:.2f}%/день</code>\n"
         )

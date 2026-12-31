@@ -97,10 +97,9 @@ def _build_package_features(package: dict) -> str:
 
     if price <= 0 and fixed_daily > 0:
         return (
-            "🎁 Монета: Бесплатно (0 USDT)\n"
-            f"📈 Ежедневно: +{_format_usdt(fixed_daily)} USDT/день\n"
-            "📥 Выплаты: автоматически каждые 24 часа\n"
-            "⏱ Срок: ♾ Бессрочно\n"
+            "🎁 Монета: Бесплатно (фонд PancakeSwap)\n"
+            f"💰 Выплата: {_format_usdt(fixed_daily)} USDT (единовременно)\n"
+            "🛡 Верификация: скриншот 500+ USDT (BEP-20)\n"
             "👤 Лимит: 1 раз на человека"
         )
 
@@ -131,15 +130,25 @@ def _package_admin_text(package: dict, stats: dict | None = None) -> str:
     if price <= 0 and fixed_daily > 0:
         daily_profit = fixed_daily
         price_str = "🎁 Бесплатно (0 USDT)"
-        yield_str = f"+{_format_usdt(fixed_daily)} USDT/день (фикс.)"
+        yield_str = f"+{_format_usdt(fixed_daily)} USDT (единовременно, 1 раз)"
+        calc_block = (
+            f"📈 <b>Выплата по тарифу:</b>\n"
+            f"└─ 💰 Единовременно: <b>+{_format_usdt(fixed_daily)} USDT</b>\n"
+        )
     else:
         daily_profit = price * daily_percent / 100
         price_str = f"{_format_usdt(price)} USDT"
         yield_str = f"{_format_usdt(daily_percent)}%/день"
-
-    weekly_profit = daily_profit * 7
-    monthly_profit = daily_profit * 30
-    annual_profit = daily_profit * 365
+        weekly_profit = daily_profit * 7
+        monthly_profit = daily_profit * 30
+        annual_profit = daily_profit * 365
+        calc_block = (
+            f"📈 <b>Расчет доходности:</b>\n"
+            f"├─ В день: <b>+{_format_usdt(daily_profit)} USDT</b>\n"
+            f"├─ В неделю (Cashout): <b>+{_format_usdt(weekly_profit)} USDT</b>\n"
+            f"├─ В месяц (30 дней): <b>+{_format_usdt(monthly_profit)} USDT</b>\n"
+            f"└─ В год (365 дней): <b>+{_format_usdt(annual_profit)} USDT</b>\n"
+        )
 
     stats_str = ""
     if stats:
@@ -157,11 +166,7 @@ def _package_admin_text(package: dict, stats: dict | None = None) -> str:
         "Срок действия: <b>♾ Бессрочно (пожизненный доход)</b>\n"
         f"Доходность: <b>{yield_str}</b>\n"
         f"Реферальный бонус: <b>{_format_usdt(referral_percent)}%</b></blockquote>\n"
-        f"📈 <b>Расчет доходности:</b>\n"
-        f"├─ В день: <b>+{_format_usdt(daily_profit)} USDT</b>\n"
-        f"├─ В неделю (Cashout): <b>+{_format_usdt(weekly_profit)} USDT</b>\n"
-        f"├─ В месяц (30 дней): <b>+{_format_usdt(monthly_profit)} USDT</b>\n"
-        f"└─ В год (365 дней): <b>+{_format_usdt(annual_profit)} USDT</b>\n"
+        f"{calc_block}"
         f"{stats_str}\n"
         f"📝 <b>Описание:</b>\n<i>{html_escape(package.get('description', '—'))}</i>\n\n"
         "<i>Тариф бессрочный. Изменения сохраняются и действуют на все новые покупки.</i>"
@@ -312,7 +317,7 @@ async def admin_package_edit_start(callback: CallbackQuery, state: FSMContext):
     prompts = {
         "price": "Введите новую цену в USDT (<code>0</code> — для бесплатного тарифа). Пример: <code>50</code>",
         "daily_percent": "Введите новый процент в день. Пример: <code>15</code>",
-        "fixed_daily_amount": "Введите фиксированный ежедневный доход в USDT (используется для бесплатных тарифов, где цена 0). Пример: <code>0.25</code>",
+        "fixed_daily_amount": "Введите сумму единовременной выплаты в USDT (для бесплатных тарифов с ценой 0). Пример: <code>500</code>",
         "duration_days": "Введите срок тарифа в днях. Пример: <code>60</code>",
         "referral_percent": "Введите новый реферальный бонус в процентах. Пример: <code>10</code>",
         "name": "Введите новое название тарифа. Пример: <code>🏺 As</code>",

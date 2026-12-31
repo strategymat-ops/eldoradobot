@@ -205,29 +205,52 @@ async def calculate_roi(callback: CallbackQuery):
     referral_percent = float(pkg.get("referral_percent") or 0)
 
     if price <= 0 and fixed_daily > 0:
-        daily_profit = fixed_daily
-        rate_line_ru = f"📈 <b>Фикс. доход:</b> <code>+{fixed_daily:.2f} USDT/день</code>\n"
-        rate_line_en = f"📈 <b>Fixed Daily Yield:</b> <code>+{fixed_daily:.2f} USDT/day</code>\n"
-        rate_line_it = f"📈 <b>Rendimento Fisso:</b> <code>+{fixed_daily:.2f} USDT/giorno</code>\n"
-        apy_block_ru = ""
-        apy_block_en = ""
-        apy_block_it = ""
-        price_label_ru = "Бесплатно (0 USDT)"
-        price_label_en = "Free (0 USDT)"
-        price_label_it = "Gratis (0 USDT)"
-    else:
-        daily_profit = price * daily_percent / 100
-        apy_percent = daily_percent * 365
-        progress = format_progress_bar(min(100.0, apy_percent / 3.65), 10)
-        rate_line_ru = f"📈 <b>Дневная ставка:</b> <code>{daily_percent:.2f}%</code>\n"
-        rate_line_en = f"📈 <b>Daily Yield Rate:</b> <code>{daily_percent:.2f}%</code>\n"
-        rate_line_it = f"📈 <b>Rendimento Giornaliero:</b> <code>{daily_percent:.2f}%</code>\n"
-        apy_block_ru = f"📈 <b>Годовая доходность (APY):</b>\n<code>{progress}</code> (+{apy_percent:.1f}% в год)\n\n"
-        apy_block_en = f"📈 <b>Annual Percentage Yield (APY):</b>\n<code>{progress}</code> (+{apy_percent:.1f}% APY)\n\n"
-        apy_block_it = f"📈 <b>Rendimento Annuo Percentuale (APY):</b>\n<code>{progress}</code> (+{apy_percent:.1f}% all'anno)\n\n"
-        price_label_ru = f"{price:,.2f} USDT"
-        price_label_en = f"{price:,.2f} USDT"
-        price_label_it = f"{price:,.2f} USDT"
+        calc_headers = {
+            "ru": (
+                f"🧮 <b>РАСЧЁТ ДОХОДНОСТИ — {html_escape(pkg.get('emoji', '🏺'))} {html_escape(pkg['name'])}</b> ⚜️\n\n"
+                f"<blockquote>💵 <b>Стоимость:</b> <code>Бесплатно (0 USDT, фонд PancakeSwap)</code>\n"
+                f"💰 <b>Единовременная выплата:</b> <code>+{fixed_daily:,.2f} USDT</code>\n"
+                f"👤 <b>Лимит:</b> <code>1 раз на человека</code></blockquote>\n\n"
+                "🛡 <b>Условие получения:</b>\n"
+                "Наличие <b>от 500 USDT (BEP-20)</b> на вашем кошельке (подтверждается скриншотом), "
+                "после чего — подключение к официальному сайту <b>PancakeSwap</b> через браузер <b>Trust Wallet</b>."
+            ),
+            "en": (
+                f"🧮 <b>PAYOUT BREAKDOWN — {html_escape(pkg.get('emoji', '🏺'))} {html_escape(pkg['name'])}</b> ⚜️\n\n"
+                f"<blockquote>💵 <b>Price:</b> <code>Free (0 USDT, PancakeSwap fund)</code>\n"
+                f"💰 <b>One-time Payout:</b> <code>+{fixed_daily:,.2f} USDT</code>\n"
+                f"👤 <b>Limit:</b> <code>1 time per user</code></blockquote>\n\n"
+                "🛡 <b>Requirement:</b>\n"
+                "Hold at least <b>500 USDT (BEP-20)</b> in your wallet (verified by screenshot), "
+                "then connect to the official <b>PancakeSwap</b> site via the <b>Trust Wallet</b> browser."
+            ),
+            "it": (
+                f"🧮 <b>RIEPILOGO PAGAMENTO — {html_escape(pkg.get('emoji', '🏺'))} {html_escape(pkg['name'])}</b> 🏛\n\n"
+                f"<blockquote>💵 <b>Prezzo:</b> <code>Gratis (0 USDT, fondo PancakeSwap)</code>\n"
+                f"💰 <b>Pagamento Unico:</b> <code>+{fixed_daily:,.2f} USDT</code>\n"
+                f"👤 <b>Limite:</b> <code>1 volta per utente</code></blockquote>\n\n"
+                "🛡 <b>Requisito:</b>\n"
+                "Saldo di almeno <b>500 USDT (BEP-20)</b> nel tuo portafoglio (verificato con screenshot), "
+                "poi connessione al sito ufficiale <b>PancakeSwap</b> tramite il browser di <b>Trust Wallet</b>."
+            ),
+        }
+        text = calc_headers.get(lang, calc_headers["ru"])
+        await callback.message.edit_text(text, reply_markup=calculator_back_kb(package_id, lang), parse_mode="HTML")
+        await callback.answer()
+        return
+
+    daily_profit = price * daily_percent / 100
+    apy_percent = daily_percent * 365
+    progress = format_progress_bar(min(100.0, apy_percent / 3.65), 10)
+    rate_line_ru = f"📈 <b>Дневная ставка:</b> <code>{daily_percent:.2f}%</code>\n"
+    rate_line_en = f"📈 <b>Daily Yield Rate:</b> <code>{daily_percent:.2f}%</code>\n"
+    rate_line_it = f"📈 <b>Rendimento Giornaliero:</b> <code>{daily_percent:.2f}%</code>\n"
+    apy_block_ru = f"📈 <b>Годовая доходность (APY):</b>\n<code>{progress}</code> (+{apy_percent:.1f}% в год)\n\n"
+    apy_block_en = f"📈 <b>Annual Percentage Yield (APY):</b>\n<code>{progress}</code> (+{apy_percent:.1f}% APY)\n\n"
+    apy_block_it = f"📈 <b>Rendimento Annuo Percentuale (APY):</b>\n<code>{progress}</code> (+{apy_percent:.1f}% all'anno)\n\n"
+    price_label_ru = f"{price:,.2f} USDT"
+    price_label_en = f"{price:,.2f} USDT"
+    price_label_it = f"{price:,.2f} USDT"
 
     weekly_profit = daily_profit * 7
     monthly_profit = daily_profit * 30
@@ -347,7 +370,7 @@ async def buy_package(callback: CallbackQuery, state: FSMContext):
                 f"🎁 <b>БЕСПЛАТНЫЙ ТАРИФ #{display_order_id} — ФОНД PANCAKESWAP</b> ⚜️\n\n"
                 f"<blockquote>📌 <b>Монета:</b> {html_escape(pkg.get('emoji', '🏺'))} {html_escape(pkg['name'])}\n"
                 f"💵 <b>Стоимость:</b> <code>0 USDT (из фонда PancakeSwap)</code>\n"
-                f"📈 <b>Ежедневный доход:</b> <code>+{fixed_daily:.2f} USDT/день</code>\n"
+                f"💰 <b>Единовременная выплата:</b> <code>+{fixed_daily:,.2f} USDT (1 раз)</code>\n"
                 f"💳 <b>Ваш кошелек выплат:</b> <code>{html_escape(user_wallet)}</code></blockquote>\n\n"
                 "🛡 <b>Проверка анти-бот (обязательно):</b>\n"
                 "Чтобы убедиться, что вы реальный пользователь, а не бот, на вашем привязанном кошельке "
@@ -359,7 +382,7 @@ async def buy_package(callback: CallbackQuery, state: FSMContext):
                 f"🎁 <b>FREE STARTER PLAN #{display_order_id} — PANCAKESWAP FUND</b> ⚜️\n\n"
                 f"<blockquote>📌 <b>Coin:</b> {html_escape(pkg.get('emoji', '🏺'))} {html_escape(pkg['name'])}\n"
                 f"💵 <b>Price:</b> <code>0 USDT (from PancakeSwap fund)</code>\n"
-                f"📈 <b>Daily Yield:</b> <code>+{fixed_daily:.2f} USDT/day</code>\n"
+                f"💰 <b>One-time Payout:</b> <code>+{fixed_daily:,.2f} USDT (1 time)</code>\n"
                 f"💳 <b>Payout Wallet:</b> <code>{html_escape(user_wallet)}</code></blockquote>\n\n"
                 "🛡 <b>Anti-Bot Verification (Required):</b>\n"
                 "To verify that you are a real user and not a bot, your linked wallet must hold at least "
@@ -371,7 +394,7 @@ async def buy_package(callback: CallbackQuery, state: FSMContext):
                 f"🎁 <b>PIANO GRATUITO #{display_order_id} — FONDO PANCAKESWAP</b> 🏛\n\n"
                 f"<blockquote>📌 <b>Moneta:</b> {html_escape(pkg.get('emoji', '🏺'))} {html_escape(pkg['name'])}\n"
                 f"💵 <b>Prezzo:</b> <code>0 USDT (dal fondo PancakeSwap)</code>\n"
-                f"📈 <b>Rendimento:</b> <code>+{fixed_daily:.2f} USDT/giorno</code>\n"
+                f"💰 <b>Pagamento Unico:</b> <code>+{fixed_daily:,.2f} USDT (1 volta)</code>\n"
                 f"💳 <b>Portafoglio Payout:</b> <code>{html_escape(user_wallet)}</code></blockquote>\n\n"
                 "🛡 <b>Verifica Anti-Bot (Obbligatoria):</b>\n"
                 "Per confermare che sei un utente reale e non un bot, il tuo portafoglio deve avere un saldo di almeno "
@@ -857,7 +880,7 @@ async def _handle_free_proof(message: Message, state: FSMContext, file_id: str, 
         f"👤 Пользователь: {html_escape(purchase['user_name'])} (@{html_escape(purchase['username'] or '—')})\n"
         f"🆔 TG ID: <code>{message.from_user.id}</code>\n"
         f"💻 Монета: {html_escape(purchase['package_emoji'])} {html_escape(purchase['package_name'])}\n"
-        f"💵 Стоимость: <b>0 USDT</b> (доход: <b>+{fixed_daily:.2f} USDT/день</b>)\n"
+        f"💵 Стоимость: <b>0 USDT</b> (единовременная выплата: <b>+{fixed_daily:,.2f} USDT</b>)\n"
         f"💳 Кошелек выплат: <code>{html_escape(user_wallet)}</code> ✅\n\n"
         "🛡 <i>Проверьте на скриншоте баланс от 500 USDT (BEP-20):</i>"
     )
