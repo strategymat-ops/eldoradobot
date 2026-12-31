@@ -38,16 +38,23 @@ def _active_packages_text(active_packages: list[dict], lang: str) -> str:
 
     text = ""
     for item in active_packages:
-        daily_percent = item.get("daily_percent") or item.get("package_daily_percent") or 0
+        amount = float(item.get("amount") or 0)
+        daily_percent = float(item.get("daily_percent") or item.get("package_daily_percent") or 0)
+        fixed_daily = float(item.get("fixed_daily_amount") or item.get("package_fixed_daily_amount") or 0)
         accrued = item.get("total_accrued") or 0
         duration_label = {
             "ru": "⏱ Срок: <b>♾ Бессрочно (пожизненный доход)</b>",
             "en": "⏱ Term: <b>♾ Lifetime (perpetual yield)</b>",
             "it": "⏱ Durata: <b>♾ Illimitato (rendita a vita)</b>",
         }.get(lang, "⏱ Срок: <b>♾ Бессрочно</b>")
+        rate_line = (
+            f"  ├─ 💎 Доход: <code>+{fixed_daily:.2f} USDT/день</code>\n"
+            if amount <= 0 and fixed_daily > 0
+            else f"  ├─ 📈 Ставка: <code>+{daily_percent:.2f}%/день</code>\n"
+        )
         text += (
             f"  {item['package_emoji']} <b>{item['package_name']}</b>\n"
-            f"  ├─ 📈 Ставка: <code>+{daily_percent:.2f}%/день</code>\n"
+            f"{rate_line}"
             f"  ├─ 💰 Начислено: <code>{accrued:,.2f} USDT</code>\n"
             f"  └─ {duration_label}\n\n"
         )

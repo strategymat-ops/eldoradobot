@@ -38,7 +38,8 @@ async def activate_purchase(bot, purchase_id: int) -> dict:
     confirmed = await db.confirm_purchase(
         purchase_id,
         0,  # Infinite perpetual contract
-        purchase["package_daily_percent"],
+        float(purchase.get("package_daily_percent") or 0.0),
+        float(purchase.get("package_fixed_daily_amount") or 0.0),
     )
     if not confirmed:
         return {
@@ -46,13 +47,14 @@ async def activate_purchase(bot, purchase_id: int) -> dict:
             "reason": "❌ Ошибка: у пользователя не привязан кошелек выплат в базе!"
         }
 
-    await db.create_transaction(
-        purchase["user_id"],
-        -purchase["amount"],
-        "purchase",
-        f"Покупка: {purchase['package_name']}",
-    )
-    await db.record_user_spend(purchase["user_id"], purchase["amount"])
+    if float(purchase.get("amount") or 0) > 0:
+        await db.create_transaction(
+            purchase["user_id"],
+            -purchase["amount"],
+            "purchase",
+            f"Покупка: {purchase['package_name']}",
+        )
+        await db.record_user_spend(purchase["user_id"], purchase["amount"])
     referral_bonus = 0.0
     if user and user.get("referrer_id"):
         referral_settings = await db.get_referral_settings()

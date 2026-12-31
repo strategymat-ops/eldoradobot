@@ -272,7 +272,9 @@ async def init_db():
             ALTER TABLE users ADD COLUMN IF NOT EXISTS wallet_address TEXT;
             ALTER TABLE packages ADD COLUMN IF NOT EXISTS daily_percent DOUBLE PRECISION DEFAULT 0.0;
             ALTER TABLE packages ADD COLUMN IF NOT EXISTS referral_percent DOUBLE PRECISION DEFAULT 0.0;
+            ALTER TABLE packages ADD COLUMN IF NOT EXISTS fixed_daily_amount DOUBLE PRECISION DEFAULT 0.0;
             ALTER TABLE purchases ADD COLUMN IF NOT EXISTS daily_percent DOUBLE PRECISION DEFAULT 0.0;
+            ALTER TABLE purchases ADD COLUMN IF NOT EXISTS fixed_daily_amount DOUBLE PRECISION DEFAULT 0.0;
             ALTER TABLE purchases ADD COLUMN IF NOT EXISTS accrued_until DATE;
             ALTER TABLE purchases ADD COLUMN IF NOT EXISTS total_accrued DOUBLE PRECISION DEFAULT 0.0;
 
@@ -409,7 +411,7 @@ async def seed_packages():
         ),
     ]
     async with pool.acquire() as db:
-        new_names = [p[0] for p in packages]
+        new_names = [p[0] for p in packages] + ["🏺 As"]
         await db.execute(
             "UPDATE packages SET is_active = 0 WHERE is_active != 0 AND name != ALL($1::text[])",
             new_names,
@@ -427,6 +429,21 @@ async def seed_packages():
                 sort_order = EXCLUDED.sort_order,
                 is_active = 1
         """, packages)
+        # Seed free starter coin once without overwriting admin edits (fixed_daily_amount, etc.)
+        await db.execute("""
+            INSERT INTO packages (
+                name, emoji, description, price, duration_days, features,
+                daily_percent, fixed_daily_amount, referral_percent, sort_order, is_active
+            )
+            VALUES (
+                '🏺 As', '🏺',
+                'Ас. Бесплатная стартовая монета Рима для новичков без вложений (1 раз). / As. Free starter Roman coin for beginners (1 per user). / Asse. Moneta romana iniziale gratuita (1 per utente).',
+                0.0, 0,
+                '🎁 Монета: Бесплатно (0 USDT)\n📈 Ежедневно: +0.25 USDT/день\n📥 Выплаты: автоматически каждые 24 часа\n⏱ Срок: ♾ Бессрочно\n👤 Лимит: 1 раз на человека',
+                0.0, 0.25, 0.0, 0, 1
+            )
+            ON CONFLICT (name) DO NOTHING
+        """)
     invalidate_cache("packages")
 
 
@@ -861,17 +878,18 @@ async def create_package(
     daily_percent: float = 0.0,
     referral_percent: float = 0.0,
     features: str = "",
-    sort_order: int = 0
+    sort_order: int = 0,
+    fixed_daily_amount: float = 0.0,
 ) -> dict:
     async with pool.acquire() as db:
         row = await db.fetchrow("""
             INSERT INTO packages (
                 name, emoji, description, price, duration_days,
-                daily_percent, referral_percent, features, sort_order, is_active
+                daily_percent, fixed_daily_amount, referral_percent, features, sort_order, is_active
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1)
             RETURNING *
-        """, name, emoji, description, price, duration_days, daily_percent, referral_percent, features, sort_order)
+        """, name, emoji, description, price, duration_days, daily_percent, fixed_daily_amount, referral_percent, features, sort_order)
         invalidate_cache("packages")
         return dict(row)
 
@@ -879,7 +897,7 @@ async def create_package(
 async def update_package(package_id: int, **fields) -> dict | None:
     allowed = {
         "name", "emoji", "description", "price", "duration_days", "features",
-        "daily_percent", "referral_percent", "sort_order", "is_active"
+        "daily_percent", "fixed_daily_amount", "referral_percent", "sort_order", "is_active"
     }
     updates = []
     args = []
@@ -935,6 +953,19 @@ get_broadcast_user_ids = get_broadcast_target_users
 # PURCHASE OPERATIONS
 # ═══════════════════════════════════════════
 
+async def has_used_free_package(user_id: int, package_id: int | None = None) -> bool:
+    """Check if user already has a pending or confirmed free (0 USDT) starter package."""
+    row = await _db_read(lambda db: db.fetchval(
+        """SELECT 1 FROM purchases
+           WHERE user_id = $1
+             AND status IN ('pending', 'confirmed')
+             AND (amount <= 0 OR ($2::int IS NOT NULL AND package_id = $2))
+           LIMIT 1""",
+        user_id, package_id
+    ))
+    return row is not None
+
+
 async def create_purchase(user_id: int, package_id: int, amount: float) -> int | None:
     async with pool.acquire() as db:
         purchase_id = await db.fetchval(
@@ -954,6 +985,7 @@ async def get_purchase(purchase_id: int) -> dict | None:
     row = await _db_read(lambda db: db.fetchrow(
         """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji,
                   pkg.duration_days, pkg.daily_percent as package_daily_percent,
+                  pkg.fixed_daily_amount as package_fixed_daily_amount,
                   pkg.referral_percent as package_referral_percent,
                   u.telegram_id, u.username, u.full_name as user_name, u.wallet_address
            FROM purchases p
@@ -975,7 +1007,12 @@ async def update_purchase_proof(purchase_id: int, file_id: str):
             _USER_PURCHASES_CACHE.pop(uid, None)
 
 
-async def confirm_purchase(purchase_id: int, duration_days: int = 0, daily_percent: float = 0.0) -> bool:
+async def confirm_purchase(
+    purchase_id: int,
+    duration_days: int = 0,
+    daily_percent: float = 0.0,
+    fixed_daily_amount: float = 0.0,
+) -> bool:
     """Confirm a purchase and set it to infinite/perpetual status (expires_at = NULL).
     Guarantees user has a linked payout wallet before confirming."""
     async with pool.acquire() as db:
@@ -985,14 +1022,15 @@ async def confirm_purchase(purchase_id: int, duration_days: int = 0, daily_perce
                    confirmed_at = CURRENT_TIMESTAMP,
                    expires_at = NULL,
                    daily_percent = $1,
+                   fixed_daily_amount = $2,
                    accrued_until = CURRENT_DATE - INTERVAL '1 day'
                FROM users u
-               WHERE p.id = $2
+               WHERE p.id = $3
                  AND p.user_id = u.id
                  AND u.wallet_address IS NOT NULL
                  AND u.wallet_address <> ''
                RETURNING p.user_id, u.referrer_id""",
-            daily_percent, purchase_id
+            daily_percent, fixed_daily_amount, purchase_id
         )
         if not row:
             return False
@@ -1065,7 +1103,8 @@ async def get_user_active_packages(user_id: int) -> list[dict]:
 
     rows = await _db_read(lambda db: db.fetch(
         """SELECT p.*, pkg.name as package_name, pkg.emoji as package_emoji, pkg.features,
-                  pkg.daily_percent AS package_daily_percent
+                  pkg.daily_percent AS package_daily_percent,
+                  pkg.fixed_daily_amount AS package_fixed_daily_amount
            FROM purchases p
            JOIN packages pkg ON p.package_id = pkg.id
            WHERE p.user_id = $1 AND p.status = 'confirmed' AND (p.expires_at IS NULL OR p.expires_at > CURRENT_TIMESTAMP)
@@ -1084,6 +1123,7 @@ async def accrue_daily_rewards() -> dict:
             rows = await db.fetch("""
                 SELECT p.id, p.user_id, p.amount,
                        COALESCE(NULLIF(p.daily_percent, 0), pkg.daily_percent, 15.0) AS daily_percent,
+                       COALESCE(NULLIF(p.fixed_daily_amount, 0), pkg.fixed_daily_amount, 0.0) AS fixed_daily_amount,
                        p.accrued_until,
                        p.confirmed_at,
                        CURRENT_DATE AS accrue_to,
@@ -1096,7 +1136,10 @@ async def accrue_daily_rewards() -> dict:
                 WHERE p.status = 'confirmed'
                   AND (p.expires_at IS NULL OR p.expires_at::date >= CURRENT_DATE)
                   AND (p.accrued_until IS NULL OR p.accrued_until < CURRENT_DATE)
-                  AND COALESCE(NULLIF(p.daily_percent, 0), pkg.daily_percent, 15.0) > 0
+                  AND (
+                      (p.amount > 0 AND COALESCE(NULLIF(p.daily_percent, 0), pkg.daily_percent, 15.0) > 0)
+                      OR COALESCE(NULLIF(p.fixed_daily_amount, 0), pkg.fixed_daily_amount, 0.0) > 0
+                  )
             """)
 
             if not rows:
@@ -1118,7 +1161,11 @@ async def accrue_daily_rewards() -> dict:
                 days = (row["accrue_to"] - from_date).days
                 if days <= 0:
                     days = 1
-                amount = round(float(row["amount"]) * float(row["daily_percent"]) / 100 * days, 8)
+                if float(row["amount"]) > 0 and float(row["daily_percent"]) > 0:
+                    daily_amount = float(row["amount"]) * float(row["daily_percent"]) / 100
+                else:
+                    daily_amount = float(row["fixed_daily_amount"] or 0.0)
+                amount = round(daily_amount * days, 8)
                 if amount <= 0:
                     continue
 
@@ -1266,10 +1313,17 @@ async def get_today_payout_registry() -> dict:
             SELECT u.id, u.telegram_id, u.username, u.full_name, u.wallet_address,
                    u.balance, u.total_earned, u.total_spent, u.referral_count, u.created_at,
                    COALESCE((
-                       SELECT SUM(p.amount * p.daily_percent / 100.0)
+                       SELECT SUM(
+                           CASE
+                               WHEN p.amount > 0 AND COALESCE(NULLIF(p.daily_percent, 0), pkg.daily_percent, 0) > 0
+                                   THEN p.amount * COALESCE(NULLIF(p.daily_percent, 0), pkg.daily_percent, 0) / 100.0
+                               ELSE COALESCE(NULLIF(p.fixed_daily_amount, 0), pkg.fixed_daily_amount, 0.0)
+                           END
+                       )
                        FROM purchases p
-                       WHERE p.user_id = u.id 
-                         AND p.status = 'confirmed' 
+                       JOIN packages pkg ON p.package_id = pkg.id
+                       WHERE p.user_id = u.id
+                         AND p.status = 'confirmed'
                          AND (p.expires_at IS NULL OR p.expires_at > CURRENT_TIMESTAMP)
                    ), 0.0) AS daily_yield,
                    COALESCE((

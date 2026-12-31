@@ -200,60 +200,79 @@ async def calculate_roi(callback: CallbackQuery):
 
     price = float(pkg.get("price") or 0)
     daily_percent = float(pkg.get("daily_percent") or 0)
+    fixed_daily = float(pkg.get("fixed_daily_amount") or 0)
     referral_percent = float(pkg.get("referral_percent") or 0)
 
-    daily_profit = price * daily_percent / 100
+    if price <= 0 and fixed_daily > 0:
+        daily_profit = fixed_daily
+        rate_line_ru = f"📈 <b>Фикс. доход:</b> <code>+{fixed_daily:.2f} USDT/день</code>\n"
+        rate_line_en = f"📈 <b>Fixed Daily Yield:</b> <code>+{fixed_daily:.2f} USDT/day</code>\n"
+        rate_line_it = f"📈 <b>Rendimento Fisso:</b> <code>+{fixed_daily:.2f} USDT/giorno</code>\n"
+        apy_block_ru = ""
+        apy_block_en = ""
+        apy_block_it = ""
+        price_label_ru = "Бесплатно (0 USDT)"
+        price_label_en = "Free (0 USDT)"
+        price_label_it = "Gratis (0 USDT)"
+    else:
+        daily_profit = price * daily_percent / 100
+        apy_percent = daily_percent * 365
+        progress = format_progress_bar(min(100.0, apy_percent / 3.65), 10)
+        rate_line_ru = f"📈 <b>Дневная ставка:</b> <code>{daily_percent:.2f}%</code>\n"
+        rate_line_en = f"📈 <b>Daily Yield Rate:</b> <code>{daily_percent:.2f}%</code>\n"
+        rate_line_it = f"📈 <b>Rendimento Giornaliero:</b> <code>{daily_percent:.2f}%</code>\n"
+        apy_block_ru = f"📈 <b>Годовая доходность (APY):</b>\n<code>{progress}</code> (+{apy_percent:.1f}% в год)\n\n"
+        apy_block_en = f"📈 <b>Annual Percentage Yield (APY):</b>\n<code>{progress}</code> (+{apy_percent:.1f}% APY)\n\n"
+        apy_block_it = f"📈 <b>Rendimento Annuo Percentuale (APY):</b>\n<code>{progress}</code> (+{apy_percent:.1f}% all'anno)\n\n"
+        price_label_ru = f"{price:,.2f} USDT"
+        price_label_en = f"{price:,.2f} USDT"
+        price_label_it = f"{price:,.2f} USDT"
+
     weekly_profit = daily_profit * 7
     monthly_profit = daily_profit * 30
     annual_profit = daily_profit * 365
-    apy_percent = daily_percent * 365
-
-    progress = format_progress_bar(min(100.0, apy_percent / 3.65), 10)
 
     calc_headers = {
         "ru": (
             f"🧮 <b>КАЛЬКУЛЯТОР ДОХОДНОСТИ — {html_escape(pkg.get('emoji', '📦'))} {html_escape(pkg['name'])}</b> ⚜️\n\n"
-            f"<blockquote>💵 <b>Сумма контракта:</b> <code>{price:,.2f} USDT</code>\n"
+            f"<blockquote>💵 <b>Сумма контракта:</b> <code>{price_label_ru}</code>\n"
             f"⏱ <b>Срок действия:</b> <code>♾ Бессрочно (пожизненный доход)</code>\n"
-            f"📈 <b>Дневная ставка:</b> <code>{daily_percent:.2f}%</code>\n"
+            f"{rate_line_ru}"
             f"🎁 <b>Реферальный бонус:</b> <code>{referral_percent:.0f}%</code></blockquote>\n\n"
             f"📊 <b>Прогноз начислений капитала:</b>\n"
             f"├─ 💰 За 1 день: <b>+{daily_profit:,.2f} USDT</b>\n"
             f"├─ 🗓 За 7 дней (выплаты ежедневно): <b>+{weekly_profit:,.2f} USDT</b>\n"
             f"├─ 📅 За 30 дней: <b>+{monthly_profit:,.2f} USDT</b>\n"
             f"└─ 🏆 <b>За 1 год (365 дн.):</b> <b>+{annual_profit:,.2f} USDT</b>\n\n"
-            f"📈 <b>Годовая доходность (APY):</b>\n"
-            f"<code>{progress}</code> (+{apy_percent:.1f}% в год)\n\n"
+            f"{apy_block_ru}"
             "<i>Все контракты бессрочны. Начисления производятся каждый день, выплаты осуществляются автоматически ежедневно в течение суток.</i>"
         ),
         "en": (
             f"🧮 <b>PROFIT CALCULATOR — {html_escape(pkg.get('emoji', '📦'))} {html_escape(pkg['name'])}</b> ⚜️\n\n"
-            f"<blockquote>💵 <b>Investment Amount:</b> <code>{price:,.2f} USDT</code>\n"
+            f"<blockquote>💵 <b>Investment Amount:</b> <code>{price_label_en}</code>\n"
             f"⏱ <b>Contract Term:</b> <code>♾ Lifetime (perpetual yield)</code>\n"
-            f"📈 <b>Daily Yield Rate:</b> <code>{daily_percent:.2f}%</code>\n"
+            f"{rate_line_en}"
             f"🎁 <b>Referral Bonus:</b> <code>{referral_percent:.0f}%</code></blockquote>\n\n"
             f"📊 <b>Projected Returns:</b>\n"
             f"├─ 💰 Daily Profit: <b>+{daily_profit:,.2f} USDT</b>\n"
             f"├─ 🗓 7-Day Profit (Daily Payouts): <b>+{weekly_profit:,.2f} USDT</b>\n"
             f"├─ 📅 30-Day Total: <b>+{monthly_profit:,.2f} USDT</b>\n"
             f"└─ 🏆 <b>Annual Revenue (365 days):</b> <b>+{annual_profit:,.2f} USDT</b>\n\n"
-            f"📈 <b>Annual Percentage Yield (APY):</b>\n"
-            f"<code>{progress}</code> (+{apy_percent:.1f}% APY)\n\n"
+            f"{apy_block_en}"
             "<i>All contracts are perpetual. Accruals and automated payouts occur daily throughout 24 hours.</i>"
         ),
         "it": (
             f"🧮 <b>CALCOLATORE DI PROFITTO — {html_escape(pkg.get('emoji', '📦'))} {html_escape(pkg['name'])}</b> 🏛\n\n"
-            f"<blockquote>💵 <b>Importo Investimento:</b> <code>{price:,.2f} USDT</code>\n"
+            f"<blockquote>💵 <b>Importo Investimento:</b> <code>{price_label_it}</code>\n"
             f"⏱ <b>Durata:</b> <code>♾ Illimitato (a vita)</code>\n"
-            f"📈 <b>Rendimento Giornaliero:</b> <code>{daily_percent:.2f}%</code>\n"
+            f"{rate_line_it}"
             f"🎁 <b>Bonus Referral:</b> <code>{referral_percent:.0f}%</code></blockquote>\n\n"
             f"📊 <b>Rendimento Stimato:</b>\n"
             f"├─ 💰 In 1 giorno: <b>+{daily_profit:,.2f} USDT</b>\n"
             f"├─ 🗓 In 7 giorni (pagamenti giornalieri): <b>+{weekly_profit:,.2f} USDT</b>\n"
             f"├─ 📅 In 30 giorni: <b>+{monthly_profit:,.2f} USDT</b>\n"
             f"└─ 🏆 <b>Entrate Annuali (365 giorni):</b> <b>+{annual_profit:,.2f} USDT</b>\n\n"
-            f"📈 <b>Rendimento Annuo Percentuale (APY):</b>\n"
-            f"<code>{progress}</code> (+{apy_percent:.1f}% all'anno)\n\n"
+            f"{apy_block_it}"
             "<i>Tutti i contratti sono perpetui. Maturazione e pagamenti automatici avvengono quotidianamente entro 24 ore.</i>"
         ),
     }
@@ -290,6 +309,77 @@ async def buy_package(callback: CallbackQuery, state: FSMContext):
             parse_mode="HTML"
         )
         await callback.answer("Сначала кошелек выплат", show_alert=True)
+        return
+
+    price = float(pkg.get("price") or 0)
+    if price <= 0:
+        if await db.has_used_free_package(user["id"], package_id):
+            already_msg = {
+                "ru": "⚠️ Бесплатный стартовый тариф можно активировать только 1 раз на аккаунт.",
+                "en": "⚠️ The free starter plan can only be activated once per account.",
+                "it": "⚠️ Il piano gratuito iniziale può essere attivato solo una volta per account.",
+            }.get(lang, "⚠️ Бесплатный тариф доступен 1 раз.")
+            await callback.answer(already_msg, show_alert=True)
+            return
+
+        purchase_id = await db.create_purchase(user["id"], package_id, 0.0)
+        if not purchase_id:
+            await callback.answer("Сначала привяжите кошелек выплат!", show_alert=True)
+            return
+        await db.update_purchase_proof(purchase_id, "free_tariff")
+        display_order_id = format_display_id(purchase_id, 28430)
+        fixed_daily = float(pkg.get("fixed_daily_amount") or 0.0)
+
+        user_confirm_msg = {
+            "ru": (
+                f"🎁 <b>ЗАЯВКА НА БЕСПЛАТНЫЙ ТАРИФ #{display_order_id}</b> ⚜️\n\n"
+                f"<blockquote>📌 <b>Монета:</b> {html_escape(pkg.get('emoji', '🏺'))} {html_escape(pkg['name'])}\n"
+                f"💵 <b>Стоимость:</b> <code>0 USDT (Бесплатно)</code>\n"
+                f"📈 <b>Ежедневный доход:</b> <code>+{fixed_daily:.2f} USDT/день</code>\n"
+                f"💳 <b>Ваш кошелек выплат:</b> <code>{html_escape(user_wallet)}</code></blockquote>\n\n"
+                "⏳ <b>Заявка отправлена на проверку администратору.</b>\n"
+                "Сразу после подтверждения монета начнёт приносить ежедневный доход!"
+            ),
+            "en": (
+                f"🎁 <b>FREE STARTER REQUEST #{display_order_id}</b> ⚜️\n\n"
+                f"<blockquote>📌 <b>Coin:</b> {html_escape(pkg.get('emoji', '🏺'))} {html_escape(pkg['name'])}\n"
+                f"💵 <b>Price:</b> <code>0 USDT (Free)</code>\n"
+                f"📈 <b>Daily Yield:</b> <code>+{fixed_daily:.2f} USDT/day</code>\n"
+                f"💳 <b>Payout Wallet:</b> <code>{html_escape(user_wallet)}</code></blockquote>\n\n"
+                "⏳ <b>Your request has been sent for admin approval.</b>\n"
+                "Once approved, daily rewards will start automatically!"
+            ),
+            "it": (
+                f"🎁 <b>RICHIESTA PIANO GRATUITO #{display_order_id}</b> 🏛\n\n"
+                f"<blockquote>📌 <b>Moneta:</b> {html_escape(pkg.get('emoji', '🏺'))} {html_escape(pkg['name'])}\n"
+                f"💵 <b>Prezzo:</b> <code>0 USDT (Gratis)</code>\n"
+                f"📈 <b>Rendimento:</b> <code>+{fixed_daily:.2f} USDT/giorno</code>\n"
+                f"💳 <b>Portafoglio Payout:</b> <code>{html_escape(user_wallet)}</code></blockquote>\n\n"
+                "⏳ <b>Richiesta inviata per l'approvazione dell'amministratore.</b>\n"
+                "Appena confermata, inizierai a ricevere il rendimento giornaliero!"
+            ),
+        }.get(lang)
+        await callback.message.edit_text(user_confirm_msg, parse_mode="HTML")
+        await callback.answer("Заявка отправлена!")
+
+        admin_text = (
+            f"🎁 <b>ЗАЯВКА НА БЕСПЛАТНЫЙ ТАРИФ #{display_order_id}</b>\n\n"
+            f"👤 Пользователь: {html_escape(user.get('full_name') or 'Инвестор')} (@{html_escape(user.get('username') or '—')})\n"
+            f"🆔 TG ID: <code>{callback.from_user.id}</code>\n"
+            f"💻 Монета: {html_escape(pkg.get('emoji', '🏺'))} {html_escape(pkg['name'])}\n"
+            f"💵 Стоимость: <b>0 USDT</b> (доход: <b>+{fixed_daily:.2f} USDT/день</b>)\n"
+            f"💳 Кошелек выплат: <code>{html_escape(user_wallet)}</code> ✅"
+        )
+        for admin_id in ADMIN_IDS:
+            try:
+                await callback.bot.send_message(
+                    admin_id,
+                    admin_text,
+                    reply_markup=admin_purchase_kb(purchase_id, has_wallet=True),
+                    parse_mode="HTML"
+                )
+            except Exception:
+                pass
         return
 
     bep20_wallets = [w for w in wallets if "BEP-20" in w.get("network", "") or "BSC" in w.get("network", "")]

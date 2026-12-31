@@ -150,10 +150,17 @@ def contracts_kb(lang: str = "ru") -> InlineKeyboardMarkup:
 
 def packages_list_kb(packages: list[dict], lang: str = "ru") -> InlineKeyboardMarkup:
     buttons = []
+    free_label = {
+        "ru": "🎁 БЕСПЛАТНО (0 USDT)",
+        "en": "🎁 FREE (0 USDT)",
+        "it": "🎁 GRATIS (0 USDT)",
+    }.get(lang, "🎁 БЕСПЛАТНО (0 USDT)")
     for pkg in packages:
+        price = float(pkg.get("price") or 0)
+        price_str = free_label if price <= 0 else f"{price:.0f} USDT"
         buttons.append([
             InlineKeyboardButton(
-                text=f"{pkg['emoji']} {pkg['name']} — {pkg['price']:.0f} USDT",
+                text=f"{pkg['emoji']} {pkg['name']} — {price_str}",
                 callback_data=f"pkg:{pkg['id']}"
             )
         ])
@@ -291,9 +298,11 @@ def admin_packages_kb(packages: list[dict]) -> InlineKeyboardMarkup:
     buttons = []
     for pkg in packages:
         status = "✅" if pkg.get("is_active") else "⛔"
+        price = float(pkg.get("price") or 0)
+        price_str = "🎁 БЕСПЛАТНО" if price <= 0 else f"{price:.0f} USDT"
         buttons.append([
             InlineKeyboardButton(
-                text=f"{status} {pkg['emoji']} {pkg['name']} — {pkg['price']:.0f} USDT",
+                text=f"{status} {pkg['emoji']} {pkg['name']} — {price_str}",
                 callback_data=f"admin_pkg:{pkg['id']}"
             )
         ])
@@ -310,17 +319,18 @@ def admin_package_edit_kb(package_id: int, is_active: int = 1) -> InlineKeyboard
             InlineKeyboardButton(text="📈 %/день", callback_data=f"admin_pkg_edit:{package_id}:daily_percent"),
         ],
         [
-            InlineKeyboardButton(text="♾ Срок: Бессрочно", callback_data=f"admin_pkg_edit:{package_id}:infinite_info"),
+            InlineKeyboardButton(text="💰 Фикс. USDT/день", callback_data=f"admin_pkg_edit:{package_id}:fixed_daily_amount"),
             InlineKeyboardButton(text="🎁 Реф %", callback_data=f"admin_pkg_edit:{package_id}:referral_percent"),
+        ],
+        [
+            InlineKeyboardButton(text="♾ Срок: Бессрочно", callback_data=f"admin_pkg_edit:{package_id}:infinite_info"),
+            InlineKeyboardButton(text="🔢 Позиция (Sort)", callback_data=f"admin_pkg_edit:{package_id}:sort_order"),
         ],
         [
             InlineKeyboardButton(text="✏️ Название", callback_data=f"admin_pkg_edit:{package_id}:name"),
             InlineKeyboardButton(text="👑 Эмодзи", callback_data=f"admin_pkg_edit:{package_id}:emoji"),
         ],
-        [
-            InlineKeyboardButton(text="📝 Описание", callback_data=f"admin_pkg_edit:{package_id}:description"),
-            InlineKeyboardButton(text="🔢 Позиция (Sort)", callback_data=f"admin_pkg_edit:{package_id}:sort_order"),
-        ],
+        [InlineKeyboardButton(text="📝 Описание", callback_data=f"admin_pkg_edit:{package_id}:description")],
         [InlineKeyboardButton(text="🏰 Витрина / текст бонусов", callback_data=f"admin_pkg_edit:{package_id}:features")],
         [InlineKeyboardButton(text=toggle_text, callback_data=f"admin_pkg_toggle:{package_id}")],
         [InlineKeyboardButton(text="🗑️ Удалить тариф", callback_data=f"admin_pkg_del:{package_id}")],

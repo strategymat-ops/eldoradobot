@@ -92,7 +92,18 @@ def _format_usdt(value: float) -> str:
 def _build_package_features(package: dict) -> str:
     price = float(package.get("price") or 0)
     daily_percent = float(package.get("daily_percent") or 0)
+    fixed_daily = float(package.get("fixed_daily_amount") or 0)
     referral_percent = float(package.get("referral_percent") or 0)
+
+    if price <= 0 and fixed_daily > 0:
+        return (
+            "🎁 Монета: Бесплатно (0 USDT)\n"
+            f"📈 Ежедневно: +{_format_usdt(fixed_daily)} USDT/день\n"
+            "📥 Выплаты: автоматически каждые 24 часа\n"
+            "⏱ Срок: ♾ Бессрочно\n"
+            "👤 Лимит: 1 раз на человека"
+        )
+
     daily_profit = price * daily_percent / 100
     weekly_profit = daily_profit * 7
     monthly_profit = daily_profit * 30
@@ -113,9 +124,19 @@ def _package_admin_text(package: dict, stats: dict | None = None) -> str:
     status = "🟢 активен" if package.get("is_active") else "⛔ выключен"
     price = float(package.get("price") or 0)
     daily_percent = float(package.get("daily_percent") or 0)
+    fixed_daily = float(package.get("fixed_daily_amount") or 0)
     referral_percent = float(package.get("referral_percent") or 0)
     sort_order = int(package.get("sort_order") or 0)
-    daily_profit = price * daily_percent / 100
+
+    if price <= 0 and fixed_daily > 0:
+        daily_profit = fixed_daily
+        price_str = "🎁 Бесплатно (0 USDT)"
+        yield_str = f"+{_format_usdt(fixed_daily)} USDT/день (фикс.)"
+    else:
+        daily_profit = price * daily_percent / 100
+        price_str = f"{_format_usdt(price)} USDT"
+        yield_str = f"{_format_usdt(daily_percent)}%/день"
+
     weekly_profit = daily_profit * 7
     monthly_profit = daily_profit * 30
     annual_profit = daily_profit * 365
@@ -132,9 +153,9 @@ def _package_admin_text(package: dict, stats: dict | None = None) -> str:
         f"👑 <b>Редактор тарифа</b>\n\n"
         f"<b>{html_escape(package.get('emoji', '📦'))} {html_escape(package['name'])}</b>\n\n"
         f"<blockquote>Статус: <b>{status}</b> | Позиция: <b>#{sort_order}</b>\n"
-        f"Стоимость: <b>{_format_usdt(price)} USDT</b>\n"
+        f"Стоимость: <b>{price_str}</b>\n"
         "Срок действия: <b>♾ Бессрочно (пожизненный доход)</b>\n"
-        f"Доходность: <b>{_format_usdt(daily_percent)}%/день</b>\n"
+        f"Доходность: <b>{yield_str}</b>\n"
         f"Реферальный бонус: <b>{_format_usdt(referral_percent)}%</b></blockquote>\n"
         f"📈 <b>Расчет доходности:</b>\n"
         f"├─ В день: <b>+{_format_usdt(daily_profit)} USDT</b>\n"
@@ -289,13 +310,14 @@ async def admin_package_edit_start(callback: CallbackQuery, state: FSMContext):
         return
 
     prompts = {
-        "price": "Введите новую цену в USDT. Пример: <code>50000</code>",
-        "daily_percent": "Введите новый процент в день. Пример: <code>1.25</code>",
+        "price": "Введите новую цену в USDT (<code>0</code> — для бесплатного тарифа). Пример: <code>50</code>",
+        "daily_percent": "Введите новый процент в день. Пример: <code>15</code>",
+        "fixed_daily_amount": "Введите фиксированный ежедневный доход в USDT (используется для бесплатных тарифов, где цена 0). Пример: <code>0.25</code>",
         "duration_days": "Введите срок тарифа в днях. Пример: <code>60</code>",
-        "referral_percent": "Введите новый реферальный бонус в процентах. Пример: <code>20</code>",
-        "name": "Введите новое название тарифа. Пример: <code>El Conquistador</code>",
-        "emoji": "Введите эмодзи тарифа. Пример: <code>👑</code>, <code>🐂</code>, <code>🏆</code>, <code>⚔️</code>, <code>💎</code>",
-        "sort_order": "Введите число для сортировки (меньше = выше в списке). Пример: <code>1</code>",
+        "referral_percent": "Введите новый реферальный бонус в процентах. Пример: <code>10</code>",
+        "name": "Введите новое название тарифа. Пример: <code>🏺 As</code>",
+        "emoji": "Введите эмодзи тарифа. Пример: <code>👑</code>, <code>🏺</code>, <code>🏆</code>, <code>⚔️</code>",
+        "sort_order": "Введите число для сортировки (меньше = выше в списке). Пример: <code>0</code>",
         "description": "Введите новое краткое описание тарифа.",
         "features": "Введите новый витринный текст тарифа. Можно несколькими строками.",
     }
@@ -328,11 +350,7 @@ async def admin_package_edit_save(message: Message, state: FSMContext):
     value = (message.text or "").strip()
 
     try:
-        if field == "price":
-            parsed_value = float(value.replace(",", "."))
-            if parsed_value <= 0:
-                raise ValueError
-        elif field in {"daily_percent", "referral_percent"}:
+        if field in {"price", "daily_percent", "fixed_daily_amount", "referral_percent"}:
             parsed_value = float(value.replace(",", "."))
             if parsed_value < 0:
                 raise ValueError
@@ -357,7 +375,7 @@ async def admin_package_edit_save(message: Message, state: FSMContext):
         await message.answer("Тариф не найден.", reply_markup=admin_panel_kb())
         return
 
-    if field in {"price", "daily_percent", "duration_days", "referral_percent"}:
+    if field in {"price", "daily_percent", "fixed_daily_amount", "duration_days", "referral_percent"}:
         updated = await db.update_package(package_id, features=_build_package_features(updated))
 
     await state.clear()
@@ -689,7 +707,12 @@ async def admin_pending(callback: CallbackQuery):
             f"📅 {format_dt(p.get('created_at'), '%Y-%m-%d %H:%M')}\n"
         )
         proof = p.get("payment_proof")
-        if proof and str(proof).startswith("txid:"):
+        if proof == "free_tariff":
+            text += "\n🎁 Бесплатный стартовый тариф (ожидает подтверждения)"
+            await callback.message.answer(
+                text, reply_markup=admin_purchase_kb(p["id"], has_wallet=has_wallet), parse_mode="HTML"
+            )
+        elif proof and str(proof).startswith("txid:"):
             raw_txid = str(proof)[5:]
             bep20_url = get_explorer_tx_url(raw_txid, "BEP-20")
             text += (
