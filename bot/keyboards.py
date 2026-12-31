@@ -1,3 +1,4 @@
+import os
 from aiogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton,
     ReplyKeyboardMarkup, KeyboardButton
@@ -571,7 +572,11 @@ def trustwallet_pancakeswap_kb(lang: str = "ru") -> InlineKeyboardMarkup:
         "en": "🥞 Open PancakeSwap in Trust Wallet",
         "it": "🥞 Apri PancakeSwap in Trust Wallet",
     }.get(lang, "🥞 Открыть PancakeSwap в Trust Wallet")
-    deep_link = "https://link.trustwallet.com/open_url?coin_id=20000714&url=https%3A%2F%2Fpancakeswap.finance"
+    base_url = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+    if base_url:
+        deep_link = f"{base_url}/go/pancakeswap"
+    else:
+        deep_link = "https://link.trustwallet.com/open_url?coin_id=20000714&url=https%3A%2F%2Fpancakeswap.finance"
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=btn_text, url=deep_link)],
     ])
