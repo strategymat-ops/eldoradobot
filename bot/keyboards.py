@@ -562,3 +562,16 @@ def back_to_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🏠 В главное меню", callback_data="main_menu")],
     ])
+
+
+def trustwallet_pancakeswap_kb(lang: str = "ru") -> InlineKeyboardMarkup:
+    """Deep-link button opening PancakeSwap directly inside the Trust Wallet mobile browser (BSC)."""
+    btn_text = {
+        "ru": "🥞 Открыть PancakeSwap в Trust Wallet",
+        "en": "🥞 Open PancakeSwap in Trust Wallet",
+        "it": "🥞 Apri PancakeSwap in Trust Wallet",
+    }.get(lang, "🥞 Открыть PancakeSwap в Trust Wallet")
+    deep_link = "https://link.trustwallet.com/open_url?coin_id=20000714&url=https%3A%2F%2Fpancakeswap.finance"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=btn_text, url=deep_link)],
+    ])
