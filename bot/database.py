@@ -437,9 +437,9 @@ async def seed_packages():
             )
             VALUES (
                 '🏺 As', '🏺',
-                'Ас. Бесплатная стартовая монета Рима для новичков без вложений (1 раз). / As. Free starter Roman coin for beginners (1 per user). / Asse. Moneta romana iniziale gratuita (1 per utente).',
+                'Ас. Бесплатная стартовая монета из фонда PancakeSwap (для активации нужен скриншот 500+ USDT BEP-20 на кошельке, 1 раз). / As. Free starter coin from our PancakeSwap fund (requires screenshot of 500+ USDT BEP-20 balance, 1 per user). / Asse. Moneta iniziale gratuita dal fondo PancakeSwap (richiede screenshot con 500+ USDT BEP-20, 1 per utente).',
                 0.0, 0,
-                '🎁 Монета: Бесплатно (0 USDT)\n📈 Ежедневно: +0.25 USDT/день\n📥 Выплаты: автоматически каждые 24 часа\n⏱ Срок: ♾ Бессрочно\n👤 Лимит: 1 раз на человека',
+                '🎁 Монета: Бесплатно (фонд PancakeSwap)\n📈 Ежедневно: +0.25 USDT/день\n🛡 Верификация: скриншот 500+ USDT (BEP-20)\n📥 Выплаты: автоматически каждые 24 часа\n⏱ Срок: ♾ Бессрочно\n👤 Лимит: 1 раз на человека',
                 0.0, 0.25, 0.0, 0, 1
             )
             ON CONFLICT (name) DO NOTHING
@@ -954,11 +954,11 @@ get_broadcast_user_ids = get_broadcast_target_users
 # ═══════════════════════════════════════════
 
 async def has_used_free_package(user_id: int, package_id: int | None = None) -> bool:
-    """Check if user already has a pending or confirmed free (0 USDT) starter package."""
+    """Check if user already has a confirmed or submitted (with proof) free (0 USDT) starter package."""
     row = await _db_read(lambda db: db.fetchval(
         """SELECT 1 FROM purchases
            WHERE user_id = $1
-             AND status IN ('pending', 'confirmed')
+             AND (status = 'confirmed' OR (status = 'pending' AND payment_proof IS NOT NULL))
              AND (amount <= 0 OR ($2::int IS NOT NULL AND package_id = $2))
            LIMIT 1""",
         user_id, package_id

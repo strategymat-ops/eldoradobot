@@ -698,11 +698,18 @@ async def admin_pending(callback: CallbackQuery):
             wallet_info = f"💳 Кошелек выплат: <code>{html_escape(user_wallet)}</code> ✅"
         else:
             wallet_info = "💳 Кошелек выплат: 🚨 <b>НЕ ПРИВЯЗАН!</b> (Активация заблокирована)"
+        is_free = float(p.get("amount") or 0) <= 0
+        amount_line = (
+            "🎁 <b>Бесплатный тариф (0 USDT, фонд PancakeSwap)</b>\n"
+            "🛡 <i>Проверка: на скриншоте должно быть 500+ USDT (BEP-20)</i>"
+            if is_free
+            else f"💵 {p['amount']:.2f} USDT"
+        )
         text = (
             f"⏳ <b>Заказ #{display_order_id}</b>\n\n"
             f"👤 {html_escape(p['user_name'])} (@{html_escape(p['username'] or '—')})\n"
             f"📦 {p['package_emoji']} {p['package_name']}\n"
-            f"💵 {p['amount']:.2f} USDT\n"
+            f"{amount_line}\n"
             f"{wallet_info}\n"
             f"📅 {format_dt(p.get('created_at'), '%Y-%m-%d %H:%M')}\n"
         )
@@ -731,10 +738,16 @@ async def admin_pending(callback: CallbackQuery):
                     reply_markup=admin_purchase_kb(p["id"], has_wallet=has_wallet), parse_mode="HTML"
                 )
             except Exception:
-                await callback.message.answer(
-                    text + "\n📸 Скриншот: прикреплён (ошибка показа)",
-                    reply_markup=admin_purchase_kb(p["id"], has_wallet=has_wallet), parse_mode="HTML"
-                )
+                try:
+                    await callback.message.answer_document(
+                        proof, caption=text,
+                        reply_markup=admin_purchase_kb(p["id"], has_wallet=has_wallet), parse_mode="HTML"
+                    )
+                except Exception:
+                    await callback.message.answer(
+                        text + "\n📸 Скриншот: прикреплён (ошибка показа)",
+                        reply_markup=admin_purchase_kb(p["id"], has_wallet=has_wallet), parse_mode="HTML"
+                    )
         else:
             text += "\n⚠️ Скриншот не загружен"
             await callback.message.answer(

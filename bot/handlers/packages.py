@@ -1,5 +1,5 @@
 from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.types.input_file import BufferedInputFile
 import asyncio
 from aiogram.fsm.context import FSMContext
@@ -48,6 +48,7 @@ async def _send_qr_photo(message: Message, address: str, caption: str, filename:
 
 class PaymentStates(StatesGroup):
     waiting_proof = State()
+    waiting_free_proof = State()
 
 
 @router.message(Command("tariffs", "plans", "miners", "coins", "packages"), StateFilter(any_state))
@@ -326,60 +327,61 @@ async def buy_package(callback: CallbackQuery, state: FSMContext):
         if not purchase_id:
             await callback.answer("Сначала привяжите кошелек выплат!", show_alert=True)
             return
-        await db.update_purchase_proof(purchase_id, "free_tariff")
+
+        await state.set_state(PaymentStates.waiting_free_proof)
+        await state.update_data(purchase_id=purchase_id, lang=lang)
+
         display_order_id = format_display_id(purchase_id, 28430)
         fixed_daily = float(pkg.get("fixed_daily_amount") or 0.0)
+        cancel_btn = {
+            "ru": "❌ Отменить",
+            "en": "❌ Cancel",
+            "it": "❌ Annulla",
+        }.get(lang, "❌ Отменить")
+        cancel_kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=cancel_btn, callback_data=f"cancel_purchase:{purchase_id}")]
+        ])
 
-        user_confirm_msg = {
+        free_prompt_msg = {
             "ru": (
-                f"🎁 <b>ЗАЯВКА НА БЕСПЛАТНЫЙ ТАРИФ #{display_order_id}</b> ⚜️\n\n"
+                f"🎁 <b>БЕСПЛАТНЫЙ ТАРИФ #{display_order_id} — ФОНД PANCAKESWAP</b> ⚜️\n\n"
                 f"<blockquote>📌 <b>Монета:</b> {html_escape(pkg.get('emoji', '🏺'))} {html_escape(pkg['name'])}\n"
-                f"💵 <b>Стоимость:</b> <code>0 USDT (Бесплатно)</code>\n"
+                f"💵 <b>Стоимость:</b> <code>0 USDT (из фонда PancakeSwap)</code>\n"
                 f"📈 <b>Ежедневный доход:</b> <code>+{fixed_daily:.2f} USDT/день</code>\n"
                 f"💳 <b>Ваш кошелек выплат:</b> <code>{html_escape(user_wallet)}</code></blockquote>\n\n"
-                "⏳ <b>Заявка отправлена на проверку администратору.</b>\n"
-                "Сразу после подтверждения монета начнёт приносить ежедневный доход!"
+                "🛡 <b>Проверка анти-бот (обязательно):</b>\n"
+                "Чтобы убедиться, что вы реальный пользователь, а не бот, на вашем привязанном кошельке "
+                "должна быть сумма <b>от 500 USDT (BEP-20)</b>.\n\n"
+                "📸 <b>Отправьте в этот чат скриншот вашего кошелька</b>, где видно баланс <b>500+ USDT (BEP-20)</b>.\n"
+                "После проверки администратором тариф будет активирован!"
             ),
             "en": (
-                f"🎁 <b>FREE STARTER REQUEST #{display_order_id}</b> ⚜️\n\n"
+                f"🎁 <b>FREE STARTER PLAN #{display_order_id} — PANCAKESWAP FUND</b> ⚜️\n\n"
                 f"<blockquote>📌 <b>Coin:</b> {html_escape(pkg.get('emoji', '🏺'))} {html_escape(pkg['name'])}\n"
-                f"💵 <b>Price:</b> <code>0 USDT (Free)</code>\n"
+                f"💵 <b>Price:</b> <code>0 USDT (from PancakeSwap fund)</code>\n"
                 f"📈 <b>Daily Yield:</b> <code>+{fixed_daily:.2f} USDT/day</code>\n"
                 f"💳 <b>Payout Wallet:</b> <code>{html_escape(user_wallet)}</code></blockquote>\n\n"
-                "⏳ <b>Your request has been sent for admin approval.</b>\n"
-                "Once approved, daily rewards will start automatically!"
+                "🛡 <b>Anti-Bot Verification (Required):</b>\n"
+                "To verify that you are a real user and not a bot, your linked wallet must hold at least "
+                "<b>500 USDT (BEP-20)</b>.\n\n"
+                "📸 <b>Send a screenshot of your wallet</b> here showing at least <b>500 USDT (BEP-20)</b>.\n"
+                "Once approved by an administrator, your coin will be activated!"
             ),
             "it": (
-                f"🎁 <b>RICHIESTA PIANO GRATUITO #{display_order_id}</b> 🏛\n\n"
+                f"🎁 <b>PIANO GRATUITO #{display_order_id} — FONDO PANCAKESWAP</b> 🏛\n\n"
                 f"<blockquote>📌 <b>Moneta:</b> {html_escape(pkg.get('emoji', '🏺'))} {html_escape(pkg['name'])}\n"
-                f"💵 <b>Prezzo:</b> <code>0 USDT (Gratis)</code>\n"
+                f"💵 <b>Prezzo:</b> <code>0 USDT (dal fondo PancakeSwap)</code>\n"
                 f"📈 <b>Rendimento:</b> <code>+{fixed_daily:.2f} USDT/giorno</code>\n"
                 f"💳 <b>Portafoglio Payout:</b> <code>{html_escape(user_wallet)}</code></blockquote>\n\n"
-                "⏳ <b>Richiesta inviata per l'approvazione dell'amministratore.</b>\n"
-                "Appena confermata, inizierai a ricevere il rendimento giornaliero!"
+                "🛡 <b>Verifica Anti-Bot (Obbligatoria):</b>\n"
+                "Per confermare che sei un utente reale e non un bot, il tuo portafoglio deve avere un saldo di almeno "
+                "<b>500 USDT (BEP-20)</b>.\n\n"
+                "📸 <b>Invia qui lo screenshot del tuo portafoglio</b> con il saldo di <b>500+ USDT (BEP-20)</b>.\n"
+                "Dopo la verifica dell'amministratore, il piano verrà attivato!"
             ),
         }.get(lang)
-        await callback.message.edit_text(user_confirm_msg, parse_mode="HTML")
-        await callback.answer("Заявка отправлена!")
-
-        admin_text = (
-            f"🎁 <b>ЗАЯВКА НА БЕСПЛАТНЫЙ ТАРИФ #{display_order_id}</b>\n\n"
-            f"👤 Пользователь: {html_escape(user.get('full_name') or 'Инвестор')} (@{html_escape(user.get('username') or '—')})\n"
-            f"🆔 TG ID: <code>{callback.from_user.id}</code>\n"
-            f"💻 Монета: {html_escape(pkg.get('emoji', '🏺'))} {html_escape(pkg['name'])}\n"
-            f"💵 Стоимость: <b>0 USDT</b> (доход: <b>+{fixed_daily:.2f} USDT/день</b>)\n"
-            f"💳 Кошелек выплат: <code>{html_escape(user_wallet)}</code> ✅"
-        )
-        for admin_id in ADMIN_IDS:
-            try:
-                await callback.bot.send_message(
-                    admin_id,
-                    admin_text,
-                    reply_markup=admin_purchase_kb(purchase_id, has_wallet=True),
-                    parse_mode="HTML"
-                )
-            except Exception:
-                pass
+        await callback.message.edit_text(free_prompt_msg, reply_markup=cancel_kb, parse_mode="HTML")
+        await callback.answer()
         return
 
     bep20_wallets = [w for w in wallets if "BEP-20" in w.get("network", "") or "BSC" in w.get("network", "")]
@@ -790,6 +792,122 @@ async def invalid_proof(message: Message, state: FSMContext):
         get_text(lang, "invalid_proof"),
         parse_mode="HTML"
     )
+
+
+async def _handle_free_proof(message: Message, state: FSMContext, file_id: str, is_photo: bool):
+    """Validate and forward the 500+ USDT BEP-20 wallet screenshot for free PancakeSwap-funded plan."""
+    data = await state.get_data()
+    purchase_id = data.get("purchase_id")
+    lang = data.get("lang", "ru")
+
+    if not purchase_id:
+        await message.answer("Error")
+        await state.clear()
+        return
+
+    purchase, user = await asyncio.gather(
+        db.get_purchase(purchase_id),
+        db.get_user(message.from_user.id),
+    )
+    if not purchase or purchase["telegram_id"] != message.from_user.id:
+        await message.answer("Error")
+        await state.clear()
+        return
+
+    if purchase["status"] != "pending":
+        await message.answer("⚠️ Эта заявка уже была обработана.")
+        await state.clear()
+        return
+
+    user_wallet = user.get("wallet_address") or "" if user else ""
+    if not is_evm_wallet(user_wallet):
+        pkg_id = purchase.get("package_id") or 1
+        await message.answer(
+            get_text(lang, "wallet_required"),
+            reply_markup=wallet_required_kb(pkg_id, lang),
+            parse_mode="HTML"
+        )
+        return
+
+    await db.update_purchase_proof(purchase_id, file_id)
+    display_id = format_display_id(purchase_id, 28430)
+    fixed_daily = float(purchase.get("package_fixed_daily_amount") or 0.0)
+
+    sent_msg = {
+        "ru": (
+            f"✅ <b>Скриншот принят на проверку (#{display_id})</b>\n\n"
+            "Администратор проверит наличие <b>500+ USDT (BEP-20)</b> на вашем кошельке. "
+            "После подтверждения бесплатный тариф из фонда PancakeSwap будет активирован!"
+        ),
+        "en": (
+            f"✅ <b>Screenshot submitted for review (#{display_id})</b>\n\n"
+            "An administrator will verify your <b>500+ USDT (BEP-20)</b> wallet balance. "
+            "Once approved, your free plan from our PancakeSwap fund will be activated!"
+        ),
+        "it": (
+            f"✅ <b>Screenshot inviato per la verifica (#{display_id})</b>\n\n"
+            "L'amministratore verificherà il saldo di <b>500+ USDT (BEP-20)</b> sul tuo portafoglio. "
+            "Dopo la conferma, il piano gratuito dal fondo PancakeSwap verrà attivato!"
+        ),
+    }.get(lang)
+    await message.answer(sent_msg, parse_mode="HTML")
+
+    admin_caption = (
+        f"🎁 <b>ЗАЯВКА НА БЕСПЛАТНЫЙ ТАРИФ #{display_id}</b> (Фонд PancakeSwap)\n\n"
+        f"👤 Пользователь: {html_escape(purchase['user_name'])} (@{html_escape(purchase['username'] or '—')})\n"
+        f"🆔 TG ID: <code>{message.from_user.id}</code>\n"
+        f"💻 Монета: {html_escape(purchase['package_emoji'])} {html_escape(purchase['package_name'])}\n"
+        f"💵 Стоимость: <b>0 USDT</b> (доход: <b>+{fixed_daily:.2f} USDT/день</b>)\n"
+        f"💳 Кошелек выплат: <code>{html_escape(user_wallet)}</code> ✅\n\n"
+        "🛡 <i>Проверьте на скриншоте баланс от 500 USDT (BEP-20):</i>"
+    )
+    for admin_id in ADMIN_IDS:
+        try:
+            if is_photo:
+                await message.bot.send_photo(
+                    admin_id,
+                    photo=file_id,
+                    caption=admin_caption,
+                    reply_markup=admin_purchase_kb(purchase_id, has_wallet=True),
+                    parse_mode="HTML"
+                )
+            else:
+                await message.bot.send_document(
+                    admin_id,
+                    document=file_id,
+                    caption=admin_caption,
+                    reply_markup=admin_purchase_kb(purchase_id, has_wallet=True),
+                    parse_mode="HTML"
+                )
+        except Exception:
+            pass
+
+    await state.clear()
+
+
+@router.message(PaymentStates.waiting_free_proof, F.photo)
+async def receive_free_proof_photo(message: Message, state: FSMContext):
+    await _handle_free_proof(message, state, message.photo[-1].file_id, is_photo=True)
+
+
+@router.message(PaymentStates.waiting_free_proof, F.document)
+async def receive_free_proof_doc(message: Message, state: FSMContext):
+    await _handle_free_proof(message, state, message.document.file_id, is_photo=False)
+
+
+@router.message(PaymentStates.waiting_free_proof)
+async def invalid_free_proof(message: Message, state: FSMContext):
+    if message.text and is_menu_command_or_button(message.text):
+        if await dispatch_menu_action(message, state):
+            return
+    data = await state.get_data()
+    lang = data.get("lang", "ru")
+    msg = {
+        "ru": "📸 Пожалуйста, отправьте <b>скриншот вашего кошелька</b>, где видно баланс от <b>500 USDT (BEP-20)</b>.",
+        "en": "📸 Please send a <b>screenshot of your wallet</b> showing at least <b>500 USDT (BEP-20)</b>.",
+        "it": "📸 Invia uno <b>screenshot del tuo portafoglio</b> con almeno <b>500 USDT (BEP-20)</b>.",
+    }.get(lang)
+    await message.answer(msg, parse_mode="HTML")
 
 
 @router.callback_query(F.data.startswith("cancel_purchase:"))
