@@ -251,6 +251,7 @@ async def handle_connect_wallet(request: web.Request):
     """Serve Telegram Mini App page for WalletConnect verification with Trust Wallet."""
     project_id = WALLETCONNECT_PROJECT_ID
     pid = request.query.get("pid", "0")
+    logger.info("MiniApp /connect opened (pid=%s)", pid)
     if not project_id:
         return web.Response(
             text="WALLETCONNECT_PROJECT_ID is not configured on the server.",
@@ -282,6 +283,16 @@ async def handle_connect_wallet(request: web.Request):
     }}
     .btn:disabled {{ opacity: 0.55; cursor: not-allowed; }}
     .status {{ margin-top: 14px; font-size: 13px; color: #cbd5e1; word-break: break-word; }}
+    .log-wrap {{ margin-top: 16px; text-align: left; }}
+    .log-box {{
+      background: #0b0e14; border: 1px solid #263042; border-radius: 10px;
+      padding: 10px; font-size: 11px; color: #94a3b8; max-height: 150px;
+      overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 0 0 8px;
+    }}
+    .btn-copy {{
+      width: 100%; padding: 8px 12px; border-radius: 8px; border: 1px solid #334155;
+      background: #1e2636; color: #cbd5e1; font-size: 12px; cursor: pointer;
+    }}
   </style>
 </head>
 <body>
@@ -290,6 +301,10 @@ async def handle_connect_wallet(request: web.Request):
     <p>Нажмите кнопку ниже, выберите <b>Trust Wallet</b> и подпишите бесплатное подтверждение (без комиссии сети).</p>
     <button id="connectBtn" class="btn" disabled>Загрузка...</button>
     <div id="status" class="status"></div>
+    <div class="log-wrap">
+      <pre id="debugLog" class="log-box"></pre>
+      <button id="copyLogBtn" class="btn-copy" type="button">📋 Скопировать лог</button>
+    </div>
   </div>
   <script type="module">
     import {{ EthereumProvider }} from "https://esm.sh/@walletconnect/ethereum-provider@2";
@@ -299,11 +314,34 @@ async def handle_connect_wallet(request: web.Request):
 
     const btn = document.getElementById("connectBtn");
     const statusEl = document.getElementById("status");
+    const debugLog = document.getElementById("debugLog");
+    const copyLogBtn = document.getElementById("copyLogBtn");
     const pid = {json.dumps(pid)};
     const projectId = {json.dumps(project_id)};
     let provider = null;
 
+    function log(msg) {{
+      const ts = new Date().toISOString().slice(11, 23);
+      debugLog.textContent += `[${{ts}}] ${{msg}}\\n`;
+      debugLog.scrollTop = debugLog.scrollHeight;
+    }}
+
+    copyLogBtn.addEventListener("click", async () => {{
+      try {{
+        await navigator.clipboard.writeText(debugLog.textContent);
+        copyLogBtn.textContent = "✅ Лог скопирован";
+        setTimeout(() => {{ copyLogBtn.textContent = "📋 Скопировать лог"; }}, 1500);
+      }} catch (_e) {{
+        copyLogBtn.textContent = "Выделите текст выше вручную";
+      }}
+    }});
+
+    document.addEventListener("visibilitychange", () => {{
+      log("visibility: " + document.visibilityState);
+    }});
+
     async function init() {{
+      log("origin=" + window.location.origin + " tg=" + Boolean(tg && tg.initData));
       try {{
         provider = await EthereumProvider.init({{
           projectId,
@@ -320,9 +358,23 @@ async def handle_connect_wallet(request: web.Request):
             icons: ["https://avatars.githubusercontent.com/u/37784886"]
           }}
         }});
+        provider.on("display_uri", (uri) => {{
+          log("display_uri len=" + (uri ? uri.length : 0) + " prefix=" + (uri ? uri.slice(0, 18) : ""));
+        }});
+        provider.on("connect", (info) => {{
+          log("event connect chainId=" + (info && info.chainId));
+        }});
+        provider.on("disconnect", (err) => {{
+          log("event disconnect: " + JSON.stringify(err || {{}}));
+        }});
+        provider.on("session_delete", () => {{
+          log("event session_delete");
+        }});
         btn.disabled = false;
         btn.textContent = "🔐 Подключить Trust Wallet";
+        log("provider initialized ok");
       }} catch (err) {{
+        log("init error: " + (err.stack || err.message || err));
         statusEl.textContent = "Ошибка инициализации: " + (err.message || err);
       }}
     }}
@@ -331,22 +383,27 @@ async def handle_connect_wallet(request: web.Request):
       if (!provider) return;
       btn.disabled = true;
       statusEl.textContent = "Ожидание подключения в Trust Wallet...";
+      log("connect() clicked");
       try {{
         if (provider.session) {{
+          log("disconnecting stale session...");
           try {{ await provider.disconnect(); }} catch (_e) {{}}
         }}
         await provider.connect();
         const address = provider.accounts && provider.accounts[0];
+        log("connected address=" + address);
         if (!address) throw new Error("Кошелёк не вернул адрес");
         statusEl.textContent = "Подпишите подтверждение в Trust Wallet...";
         const message = `Eldorado Verification\\nOrder: #${{pid}}\\nAddress: ${{address}}\\nTime: ${{Date.now()}}`;
         const hexMessage = "0x" + Array.from(new TextEncoder().encode(message))
           .map(b => b.toString(16).padStart(2, "0"))
           .join("");
+        log("requesting personal_sign...");
         const signature = await provider.request({{
           method: "personal_sign",
           params: [hexMessage, address]
         }});
+        log("signature received len=" + (signature ? signature.length : 0));
         statusEl.textContent = "Проверка подписи...";
         const resp = await fetch("/api/wallet/verify", {{
           method: "POST",
@@ -360,6 +417,7 @@ async def handle_connect_wallet(request: web.Request):
           }})
         }});
         const data = await resp.json();
+        log("verify response status=" + resp.status + " ok=" + data.ok);
         if (!resp.ok || !data.ok) {{
           throw new Error(data.error || "Ошибка проверки");
         }}
@@ -367,6 +425,7 @@ async def handle_connect_wallet(request: web.Request):
         btn.textContent = "✅ Подключено";
         if (tg) {{ setTimeout(() => tg.close(), 1500); }}
       }} catch (err) {{
+        log("error: " + (err.stack || err.message || err));
         statusEl.textContent = "❌ " + (err.message || "Подключение отменено");
         btn.disabled = false;
       }}
