@@ -300,6 +300,10 @@ async def handle_connect_wallet(request: web.Request):
     <h1>🔐 Подключение Trust Wallet</h1>
     <p>Нажмите кнопку ниже, выберите <b>Trust Wallet</b> и подпишите бесплатное подтверждение (без комиссии сети).</p>
     <button id="connectBtn" class="btn" disabled>Загрузка...</button>
+    <div id="wcActions" style="display:none; margin-top: 12px;">
+      <a id="trustLinkBtn" class="btn" style="text-decoration:none; margin-bottom:8px; background:#2b6cb0;" href="#">📲 Открыть в Trust Wallet</a>
+      <button id="copyWcBtn" class="btn-copy" type="button" style="margin-bottom:8px;">📋 Скопировать WalletConnect-ссылку</button>
+    </div>
     <div id="status" class="status"></div>
     <div class="log-wrap">
       <pre id="debugLog" class="log-box"></pre>
@@ -313,12 +317,16 @@ async def handle_connect_wallet(request: web.Request):
     if (tg) {{ tg.ready(); tg.expand(); }}
 
     const btn = document.getElementById("connectBtn");
+    const wcActions = document.getElementById("wcActions");
+    const trustLinkBtn = document.getElementById("trustLinkBtn");
+    const copyWcBtn = document.getElementById("copyWcBtn");
     const statusEl = document.getElementById("status");
     const debugLog = document.getElementById("debugLog");
     const copyLogBtn = document.getElementById("copyLogBtn");
     const pid = {json.dumps(pid)};
     const projectId = {json.dumps(project_id)};
     let provider = null;
+    let lastWcUri = "";
 
     function log(msg) {{
       const ts = new Date().toISOString().slice(11, 23);
@@ -336,6 +344,17 @@ async def handle_connect_wallet(request: web.Request):
       }}
     }});
 
+    copyWcBtn.addEventListener("click", async () => {{
+      if (!lastWcUri) return;
+      try {{
+        await navigator.clipboard.writeText(lastWcUri);
+        copyWcBtn.textContent = "✅ Ссылка скопирована";
+        setTimeout(() => {{ copyWcBtn.textContent = "📋 Скопировать WalletConnect-ссылку"; }}, 1500);
+      }} catch (_e) {{
+        copyWcBtn.textContent = "Не удалось скопировать";
+      }}
+    }});
+
     document.addEventListener("visibilitychange", () => {{
       log("visibility: " + document.visibilityState);
     }});
@@ -345,8 +364,9 @@ async def handle_connect_wallet(request: web.Request):
       try {{
         provider = await EthereumProvider.init({{
           projectId,
-          showQrModal: true,
-          optionalChains: [1, 56],
+          showQrModal: false,
+          chains: [1],
+          optionalChains: [56],
           rpcMap: {{
             1: "https://cloudflare-eth.com",
             56: "https://bsc-dataseed.binance.org"
@@ -359,7 +379,18 @@ async def handle_connect_wallet(request: web.Request):
           }}
         }});
         provider.on("display_uri", (uri) => {{
-          log("display_uri len=" + (uri ? uri.length : 0) + " prefix=" + (uri ? uri.slice(0, 18) : ""));
+          lastWcUri = uri || "";
+          log("display_uri len=" + lastWcUri.length + " prefix=" + lastWcUri.slice(0, 18));
+          if (!lastWcUri) return;
+          const enc = encodeURIComponent(lastWcUri);
+          const trustWcUrl = `trust://wc?uri=${{enc}}`;
+          const isAndroid = /Android/i.test(navigator.userAgent || "");
+          const intentWcUrl = `intent://wc?uri=${{enc}}#Intent;scheme=trust;package=com.wallet.crypto.trustapp;end`;
+          const targetUrl = isAndroid ? intentWcUrl : trustWcUrl;
+          trustLinkBtn.href = targetUrl;
+          wcActions.style.display = "block";
+          log("opening Trust Wallet via " + (isAndroid ? "intent://wc" : "trust://wc"));
+          window.location.href = targetUrl;
         }});
         provider.on("connect", (info) => {{
           log("event connect chainId=" + (info && info.chainId));
