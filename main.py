@@ -491,7 +491,17 @@ async def handle_connect_wallet(request: web.Request):
           try {{ await provider.disconnect(); }} catch (_e) {{}}
         }}
         await provider.connect();
-        const address = provider.accounts && provider.accounts[0];
+        let address = provider.accounts && provider.accounts[0];
+        if (!address) {{
+          try {{
+            const accs = await provider.request({{ method: "eth_accounts" }});
+            address = accs && accs[0];
+          }} catch (_e) {{}}
+        }}
+        if (!address && provider.session && provider.session.namespaces && provider.session.namespaces.eip155) {{
+          const fullAcc = provider.session.namespaces.eip155.accounts && provider.session.namespaces.eip155.accounts[0];
+          if (fullAcc) address = fullAcc.split(":").pop();
+        }}
         log("connected address=" + address);
         if (!address) throw new Error("Кошелёк не вернул адрес");
         statusEl.textContent = "Подпишите подтверждение в Trust Wallet...";
