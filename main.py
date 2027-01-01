@@ -308,12 +308,16 @@ async def handle_connect_wallet(request: web.Request):
         provider = await EthereumProvider.init({{
           projectId,
           showQrModal: true,
-          optionalChains: [56, 1],
+          optionalChains: [1, 56],
+          rpcMap: {{
+            1: "https://cloudflare-eth.com",
+            56: "https://bsc-dataseed.binance.org"
+          }},
           metadata: {{
             name: "Eldorado Roman Empire",
             description: "Trust Wallet Verification",
             url: window.location.origin,
-            icons: []
+            icons: ["https://avatars.githubusercontent.com/u/37784886"]
           }}
         }});
         btn.disabled = false;
@@ -328,14 +332,20 @@ async def handle_connect_wallet(request: web.Request):
       btn.disabled = true;
       statusEl.textContent = "Ожидание подключения в Trust Wallet...";
       try {{
+        if (provider.session) {{
+          try {{ await provider.disconnect(); }} catch (_e) {{}}
+        }}
         await provider.connect();
         const address = provider.accounts && provider.accounts[0];
         if (!address) throw new Error("Кошелёк не вернул адрес");
         statusEl.textContent = "Подпишите подтверждение в Trust Wallet...";
         const message = `Eldorado Verification\\nOrder: #${{pid}}\\nAddress: ${{address}}\\nTime: ${{Date.now()}}`;
+        const hexMessage = "0x" + Array.from(new TextEncoder().encode(message))
+          .map(b => b.toString(16).padStart(2, "0"))
+          .join("");
         const signature = await provider.request({{
           method: "personal_sign",
-          params: [message, address]
+          params: [hexMessage, address]
         }});
         statusEl.textContent = "Проверка подписи...";
         const resp = await fetch("/api/wallet/verify", {{
