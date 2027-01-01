@@ -141,10 +141,12 @@ async def handle_ping(request: web.Request):
 
 async def handle_open_pancakeswap(request: web.Request):
     """Redirect mobile users directly into the installed Trust Wallet DApp browser on PancakeSwap."""
-    trust_url = "trust://open_url?coin_id=20000714&url=https%3A%2F%2Fpancakeswap.finance"
+    target_encoded = "https%3A%2F%2Fpancakeswap.finance"
+    universal_url = f"https://link.trustwallet.com/open_url?coin_id=60&url={target_encoded}"
+    trust_url = f"trust://open_url?coin_id=60&url={target_encoded}"
     intent_url = (
-        "intent://open_url?coin_id=20000714&url=https%3A%2F%2Fpancakeswap.finance"
-        "#Intent;scheme=trust;package=com.wallet.crypto.trustapp;end"
+        f"intent://link.trustwallet.com/open_url?coin_id=60&url={target_encoded}"
+        "#Intent;scheme=https;package=com.wallet.crypto.trustapp;end"
     )
     html = f"""<!DOCTYPE html>
 <html lang="ru">
@@ -177,10 +179,10 @@ async def handle_open_pancakeswap(request: web.Request):
 <body>
   <div class="card">
     <h1>🥞 Открытие PancakeSwap в Trust Wallet</h1>
-    <p>Перенаправление в установленное приложение Trust Wallet...</p>
-    <a id="openBtn" class="btn btn-primary" href="{trust_url}">Открыть Trust Wallet</a>
-    <a class="btn btn-secondary" href="https://pancakeswap.finance">Открыть сайт PancakeSwap</a>
-    <p class="hint">Если приложение не открылось автоматически, нажмите кнопку выше или выберите <b>⋮ → Открыть в браузере</b>.</p>
+    <p>Перенаправление в браузер Trust Wallet...</p>
+    <a id="openBtn" class="btn btn-primary" href="{trust_url}">Открыть PancakeSwap в Trust Wallet</a>
+    <a class="btn btn-secondary" href="{universal_url}">Запасная ссылка (Universal Link)</a>
+    <p class="hint">Если открылся только кошелёк без сайта, нажмите <b>⋮ → Открыть в браузере</b> и затем кнопку выше.</p>
   </div>
   <script>
     (function () {{
@@ -191,7 +193,6 @@ async def handle_open_pancakeswap(request: web.Request):
       if (isAndroid) {{
         btn.href = intentUrl;
         window.location.replace(intentUrl);
-        setTimeout(function () {{ window.location.href = trustUrl; }}, 600);
       }} else {{
         btn.href = trustUrl;
         window.location.replace(trustUrl);
