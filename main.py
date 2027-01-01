@@ -383,14 +383,21 @@ async def handle_connect_wallet(request: web.Request):
           log("display_uri len=" + lastWcUri.length + " prefix=" + lastWcUri.slice(0, 18));
           if (!lastWcUri) return;
           const enc = encodeURIComponent(lastWcUri);
-          const trustWcUrl = `trust://wc?uri=${{enc}}`;
-          const isAndroid = /Android/i.test(navigator.userAgent || "");
-          const intentWcUrl = `intent://wc?uri=${{enc}}#Intent;scheme=trust;package=com.wallet.crypto.trustapp;end`;
-          const targetUrl = isAndroid ? intentWcUrl : trustWcUrl;
-          trustLinkBtn.href = targetUrl;
+          const universalWcUrl = `https://link.trustwallet.com/wc?uri=${{enc}}`;
+          trustLinkBtn.href = universalWcUrl;
+          trustLinkBtn.onclick = (e) => {{
+            if (tg && tg.openLink) {{
+              e.preventDefault();
+              tg.openLink(universalWcUrl);
+            }}
+          }};
           wcActions.style.display = "block";
-          log("opening Trust Wallet via " + (isAndroid ? "intent://wc" : "trust://wc"));
-          window.location.href = targetUrl;
+          log("opening Trust Wallet via tg.openLink(link.trustwallet.com/wc)");
+          if (tg && tg.openLink) {{
+            tg.openLink(universalWcUrl);
+          }} else {{
+            window.open(universalWcUrl, "_blank", "noopener");
+          }}
         }});
         provider.on("connect", (info) => {{
           log("event connect chainId=" + (info && info.chainId));
