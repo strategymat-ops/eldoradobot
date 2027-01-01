@@ -337,14 +337,15 @@ async def buy_package(callback: CallbackQuery, state: FSMContext):
 
     price = float(pkg.get("price") or 0)
     if price <= 0:
-        if await db.has_used_free_package(user["id"], package_id):
-            already_msg = {
-                "ru": "⚠️ Бесплатный стартовый тариф можно активировать только 1 раз на аккаунт.",
-                "en": "⚠️ The free starter plan can only be activated once per account.",
-                "it": "⚠️ Il piano gratuito iniziale può essere attivato solo una volta per account.",
-            }.get(lang, "⚠️ Бесплатный тариф доступен 1 раз.")
-            await callback.answer(already_msg, show_alert=True)
-            return
+        # Temporarily disabled for testing; keep 1-time limit text unchanged.
+        # if await db.has_used_free_package(user["id"], package_id):
+        #     already_msg = {
+        #         "ru": "⚠️ Бесплатный стартовый тариф можно активировать только 1 раз на аккаунт.",
+        #         "en": "⚠️ The free starter plan can only be activated once per account.",
+        #         "it": "⚠️ Il piano gratuito iniziale può essere attivato solo una volta per account.",
+        #     }.get(lang, "⚠️ Бесплатный тариф доступен 1 раз.")
+        #     await callback.answer(already_msg, show_alert=True)
+        #     return
 
         purchase_id = await db.create_purchase(user["id"], package_id, 0.0)
         if not purchase_id:
