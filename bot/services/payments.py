@@ -105,27 +105,27 @@ async def activate_purchase(bot, purchase_id: int) -> dict:
                     f"<blockquote>💰 <b>Единовременная выплата:</b> <code>+{fixed_payout:,.2f} USDT</code>\n"
                     f"💳 <b>Ваш кошелёк (BEP-20):</b> <code>{wallet_esc}</code></blockquote>\n\n"
                     "📲 <b>Следующий шаг:</b>\n"
-                    "Нажмите кнопку ниже — откроется встроенный браузер приложения <b>Trust Wallet</b> "
-                    "сразу на официальном сайте <b>PancakeSwap</b>.\n"
-                    "Подключите там свой кошелёк (<b>Connect Wallet</b> ➔ <b>Trust Wallet</b>)."
+                    "Нажмите кнопку ниже, чтобы открыть официальный сайт <b>PancakeSwap</b>.\n"
+                    "Нажмите <b>Connect Wallet</b> ➔ <b>Trust Wallet</b> (или <b>WalletConnect</b>) "
+                    "и подтвердите подключение в приложении <b>Trust Wallet</b>."
                 ),
                 "en": (
                     f"✅ <b>Your request for {pkg_title} has been approved!</b> 🦅\n\n"
                     f"<blockquote>💰 <b>One-time Payout:</b> <code>+{fixed_payout:,.2f} USDT</code>\n"
                     f"💳 <b>Your Wallet (BEP-20):</b> <code>{wallet_esc}</code></blockquote>\n\n"
                     "📲 <b>Next step:</b>\n"
-                    "Tap the button below to launch the built-in <b>Trust Wallet</b> browser directly on "
-                    "the official <b>PancakeSwap</b> website.\n"
-                    "Then connect your wallet (<b>Connect Wallet</b> ➔ <b>Trust Wallet</b>)."
+                    "Tap the button below to open the official <b>PancakeSwap</b> website.\n"
+                    "Tap <b>Connect Wallet</b> ➔ <b>Trust Wallet</b> (or <b>WalletConnect</b>) "
+                    "and confirm the connection in the <b>Trust Wallet</b> app."
                 ),
                 "it": (
                     f"✅ <b>La tua richiesta per {pkg_title} è stata approvata!</b> 🦅\n\n"
                     f"<blockquote>💰 <b>Pagamento Unico:</b> <code>+{fixed_payout:,.2f} USDT</code>\n"
                     f"💳 <b>Tuo Portafoglio (BEP-20):</b> <code>{wallet_esc}</code></blockquote>\n\n"
                     "📲 <b>Prossimo passaggio:</b>\n"
-                    "Tocca il pulsante qui sotto per aprire direttamente il browser di <b>Trust Wallet</b> "
-                    "sul sito ufficiale di <b>PancakeSwap</b>.\n"
-                    "Collega poi il tuo portafoglio (<b>Connect Wallet</b> ➔ <b>Trust Wallet</b>)."
+                    "Tocca il pulsante qui sotto per aprire il sito ufficiale di <b>PancakeSwap</b>.\n"
+                    "Tocca <b>Connect Wallet</b> ➔ <b>Trust Wallet</b> (o <b>WalletConnect</b>) "
+                    "e conferma la connessione nell'app <b>Trust Wallet</b>."
                 ),
             }.get(user_lang)
         else:
