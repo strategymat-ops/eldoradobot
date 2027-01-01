@@ -360,18 +360,28 @@ async def handle_connect_wallet(request: web.Request):
 </head>
 <body>
   <div class="card">
-    <h1>🔐 Подключение Trust Wallet</h1>
-    <p>Нажмите кнопку ниже, выберите <b>Trust Wallet</b> и подпишите бесплатное подтверждение (без комиссии сети).</p>
-    <button id="connectBtn" class="btn" disabled>Загрузка...</button>
-    <div id="wcActions" style="display:none; margin-top: 12px;">
-      <a id="trustLinkBtn" class="btn" style="text-decoration:none; margin-bottom:8px; background:#2b6cb0;" href="#">📲 Открыть в Trust Wallet</a>
-      <button id="copyWcBtn" class="btn-copy" type="button" style="margin-bottom:8px;">📋 Скопировать WalletConnect-ссылку</button>
+    <div id="step1">
+      <h1>🥞 Шаг 1 из 2 — PancakeSwap</h1>
+      <p>Сначала откройте официальный сайт <b>PancakeSwap</b> и подключите там ваш кошелёк <b>Trust Wallet</b>.</p>
+      <button id="openPancakeBtn" class="btn" type="button" style="background:#1fc7d4; color:#0b0e14;">🥞 1. Открыть PancakeSwap</button>
+      <button id="toStep2Btn" class="btn-copy" type="button" style="margin-top:10px;">Я уже подключил(а) на PancakeSwap ➔</button>
     </div>
-    <div id="status" class="status"></div>
-    <div class="log-wrap">
+    <div id="step2" style="display:none;">
+      <h1>🔐 Шаг 2 из 2 — Подтверждение</h1>
+      <p>Теперь нажмите кнопку ниже, выберите <b>Trust Wallet</b> и подпишите бесплатное подтверждение (без комиссии сети).</p>
+      <button id="connectBtn" class="btn" disabled>Загрузка...</button>
+      <div id="wcActions" style="display:none; margin-top: 12px;">
+        <a id="trustLinkBtn" class="btn" style="text-decoration:none; margin-bottom:8px; background:#2b6cb0;" href="#">📲 Открыть в Trust Wallet</a>
+        <button id="copyWcBtn" class="btn-copy" type="button" style="margin-bottom:8px;">📋 Скопировать WalletConnect-ссылку</button>
+      </div>
+      <div id="status" class="status"></div>
+      <button id="backStep1Btn" class="btn-copy" type="button" style="margin-top:12px;">← Назад к PancakeSwap (Шаг 1)</button>
+    </div>
+    <details class="log-wrap">
+      <summary style="font-size:12px; color:#64748b; cursor:pointer; margin-bottom:6px;">Диагностический лог</summary>
       <pre id="debugLog" class="log-box"></pre>
       <button id="copyLogBtn" class="btn-copy" type="button">📋 Скопировать лог</button>
-    </div>
+    </details>
   </div>
   <script type="module">
     import {{ EthereumProvider }} from "https://esm.sh/@walletconnect/ethereum-provider@2";
@@ -379,6 +389,11 @@ async def handle_connect_wallet(request: web.Request):
     const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
     if (tg) {{ tg.ready(); tg.expand(); }}
 
+    const step1El = document.getElementById("step1");
+    const step2El = document.getElementById("step2");
+    const openPancakeBtn = document.getElementById("openPancakeBtn");
+    const toStep2Btn = document.getElementById("toStep2Btn");
+    const backStep1Btn = document.getElementById("backStep1Btn");
     const btn = document.getElementById("connectBtn");
     const wcActions = document.getElementById("wcActions");
     const trustLinkBtn = document.getElementById("trustLinkBtn");
@@ -390,6 +405,25 @@ async def handle_connect_wallet(request: web.Request):
     const projectId = {json.dumps(project_id)};
     let provider = null;
     let lastWcUri = "";
+
+    function showStep(n) {{
+      step1El.style.display = n === 1 ? "block" : "none";
+      step2El.style.display = n === 2 ? "block" : "none";
+    }}
+
+    openPancakeBtn.addEventListener("click", () => {{
+      const url = "https://pancakeswap.finance";
+      log("opening PancakeSwap step 1");
+      if (tg && tg.openLink) {{
+        tg.openLink(url);
+      }} else {{
+        window.open(url, "_blank", "noopener");
+      }}
+      showStep(2);
+    }});
+
+    toStep2Btn.addEventListener("click", () => showStep(2));
+    backStep1Btn.addEventListener("click", () => showStep(1));
 
     function log(msg) {{
       const ts = new Date().toISOString().slice(11, 23);
