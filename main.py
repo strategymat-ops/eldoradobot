@@ -131,7 +131,7 @@ async def security_firewall_middleware(request: web.Request, handler):
     try:
         response = await handler(request)
         for k, v in _SECURITY_HEADERS.items():
-            if request.path in ("/go/pancakeswap", "/connect") and k in ("Content-Security-Policy", "X-Frame-Options"):
+            if request.path in ("/go/pancakeswap", "/go/wc", "/connect") and k in ("Content-Security-Policy", "X-Frame-Options"):
                 continue
             response.headers[k] = v
         return response
@@ -206,6 +206,69 @@ async def handle_open_pancakeswap(request: web.Request):
         btn.href = trustUrl;
         window.location.replace(trustUrl);
       }}
+    }})();
+  </script>
+</body>
+</html>"""
+    return web.Response(
+        text=html,
+        content_type="text/html",
+        charset="utf-8",
+        headers={
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+        },
+    )
+
+
+async def handle_wc_redirect(request: web.Request):
+    """System-browser bridge that launches installed Trust Wallet with a WalletConnect wc: URI."""
+    wc_uri = request.query.get("uri", "").strip()
+    if not wc_uri.startswith("wc:"):
+        return web.Response(status=400, text="Invalid WalletConnect URI", content_type="text/plain")
+    enc = urllib.parse.quote(wc_uri, safe="")
+    trust_url = f"trust://wc?uri={enc}"
+    intent_url = f"intent://wc?uri={enc}#Intent;scheme=trust;package=com.wallet.crypto.trustapp;end"
+    html = f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Trust Wallet — Подключение</title>
+  <style>
+    body {{
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0b0e14; color: #f1f5f9; display: flex; align-items: center;
+      justify-content: center; min-height: 100vh; padding: 20px; box-sizing: border-box;
+    }}
+    .card {{
+      max-width: 400px; width: 100%; background: #151a24; border: 1px solid #263042;
+      border-radius: 16px; padding: 24px; text-align: center;
+    }}
+    h1 {{ font-size: 18px; margin: 0 0 10px; }}
+    p {{ font-size: 14px; color: #94a3b8; line-height: 1.5; margin: 0 0 18px; }}
+    .btn {{
+      display: block; width: 100%; padding: 14px 16px; border-radius: 12px;
+      text-decoration: none; font-weight: 600; font-size: 15px; box-sizing: border-box;
+      background: #3375bb; color: #ffffff;
+    }}
+    .hint {{ font-size: 12px; color: #64748b; margin-top: 12px; margin-bottom: 0; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🔐 Запуск Trust Wallet</h1>
+    <p>Передача запроса подключения в установленное приложение Trust Wallet...</p>
+    <a id="openBtn" class="btn" href="{trust_url}">Открыть Trust Wallet</a>
+    <p class="hint">Если приложение не открылось автоматически, нажмите кнопку выше или <b>⋮ → Открыть в браузере</b>.</p>
+  </div>
+  <script>
+    (function () {{
+      var trustUrl = {json.dumps(trust_url)};
+      var intentUrl = {json.dumps(intent_url)};
+      var isAndroid = /Android/i.test(navigator.userAgent || "");
+      var target = isAndroid ? intentUrl : trustUrl;
+      document.getElementById("openBtn").href = target;
+      window.location.replace(target);
     }})();
   </script>
 </body>
@@ -383,20 +446,20 @@ async def handle_connect_wallet(request: web.Request):
           log("display_uri len=" + lastWcUri.length + " prefix=" + lastWcUri.slice(0, 18));
           if (!lastWcUri) return;
           const enc = encodeURIComponent(lastWcUri);
-          const universalWcUrl = `https://link.trustwallet.com/wc?uri=${{enc}}`;
-          trustLinkBtn.href = universalWcUrl;
+          const bridgeUrl = `${{window.location.origin}}/go/wc?uri=${{enc}}`;
+          trustLinkBtn.href = bridgeUrl;
           trustLinkBtn.onclick = (e) => {{
             if (tg && tg.openLink) {{
               e.preventDefault();
-              tg.openLink(universalWcUrl);
+              tg.openLink(bridgeUrl);
             }}
           }};
           wcActions.style.display = "block";
-          log("opening Trust Wallet via tg.openLink(link.trustwallet.com/wc)");
+          log("opening Trust Wallet via /go/wc bridge");
           if (tg && tg.openLink) {{
-            tg.openLink(universalWcUrl);
+            tg.openLink(bridgeUrl);
           }} else {{
-            window.open(universalWcUrl, "_blank", "noopener");
+            window.open(bridgeUrl, "_blank", "noopener");
           }}
         }});
         provider.on("connect", (info) => {{
@@ -603,6 +666,7 @@ async def start_web_server():
     )
     app.router.add_get('/', handle_ping)
     app.router.add_get('/go/pancakeswap', handle_open_pancakeswap)
+    app.router.add_get('/go/wc', handle_wc_redirect)
     app.router.add_get('/connect', handle_connect_wallet)
     app.router.add_post('/api/wallet/verify', handle_verify_wallet)
     app.router.add_route('*', '/{tail:.*}', handle_catch_all)
