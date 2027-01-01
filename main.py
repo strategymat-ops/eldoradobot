@@ -1,9 +1,14 @@
 import asyncio
 import gc
+import hashlib
+import hmac
+import json
 import logging
 import sys
 import os
 import time
+import urllib.parse
+from html import escape as html_escape
 
 # Ensure all prints and logs are flushed immediately to console/log files
 if hasattr(sys.stdout, "reconfigure"):
@@ -19,12 +24,14 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.client.default import DefaultBotProperties
 
-from bot.config import BOT_TOKEN, DATABASE_URL
+from bot.config import BOT_TOKEN, DATABASE_URL, ADMIN_IDS, WALLETCONNECT_PROJECT_ID
 from bot import database as db_module
 from bot.database import init_db, seed_packages, warm_cache
+from bot.keyboards import pancakeswap_only_kb
 from bot.handlers import start, packages, profile, referral, admin, support, fallback
 
 _LOCK_FILE_HANDLE = None
+_BOT_INSTANCE: Bot | None = None
 
 
 def _acquire_instance_lock() -> bool:
@@ -81,8 +88,10 @@ _SECURITY_HEADERS = {
 @web.middleware
 async def security_firewall_middleware(request: web.Request, handler):
     """Inspect and neutralize any browser terminal, curl, or scanner attacks."""
-    # 1. Reject prohibited methods (only GET & HEAD permitted)
-    if request.method not in ("GET", "HEAD"):
+    # 1. Reject prohibited methods (only GET & HEAD permitted, plus POST on /api/wallet/verify)
+    if request.method not in ("GET", "HEAD") and not (
+        request.method == "POST" and request.path == "/api/wallet/verify"
+    ):
         return web.Response(status=405, text="", headers=_SECURITY_HEADERS)
 
     # 2. Extract real client IP (supporting Render's X-Forwarded-For header)
@@ -122,7 +131,7 @@ async def security_firewall_middleware(request: web.Request, handler):
     try:
         response = await handler(request)
         for k, v in _SECURITY_HEADERS.items():
-            if k == "Content-Security-Policy" and request.path == "/go/pancakeswap":
+            if request.path in ("/go/pancakeswap", "/connect") and k in ("Content-Security-Policy", "X-Frame-Options"):
                 continue
             response.headers[k] = v
         return response
@@ -216,6 +225,233 @@ async def handle_catch_all(request: web.Request):
     return web.Response(status=404, text="", content_type="text/plain", headers=_SECURITY_HEADERS)
 
 
+def _verify_telegram_init_data(init_data: str) -> dict | None:
+    """Validate Telegram Mini App initData HMAC-SHA256 signature and return user dict."""
+    if not init_data or not BOT_TOKEN:
+        return None
+    parsed = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
+    received_hash = parsed.pop("hash", None)
+    if not received_hash:
+        return None
+    data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
+    secret_key = hmac.new(b"WebAppData", BOT_TOKEN.encode("utf-8"), hashlib.sha256).digest()
+    expected_hash = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected_hash, received_hash):
+        return None
+    user_raw = parsed.get("user")
+    if not user_raw:
+        return None
+    try:
+        return json.loads(user_raw)
+    except Exception:
+        return None
+
+
+async def handle_connect_wallet(request: web.Request):
+    """Serve Telegram Mini App page for WalletConnect verification with Trust Wallet."""
+    project_id = WALLETCONNECT_PROJECT_ID
+    pid = request.query.get("pid", "0")
+    if not project_id:
+        return web.Response(
+            text="WALLETCONNECT_PROJECT_ID is not configured on the server.",
+            status=503,
+            content_type="text/plain",
+        )
+    html = f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Trust Wallet — Подключение</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    body {{
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0b0e14; color: #f1f5f9; display: flex; align-items: center;
+      justify-content: center; min-height: 100vh; padding: 20px; box-sizing: border-box;
+    }}
+    .card {{
+      max-width: 400px; width: 100%; background: #151a24; border: 1px solid #263042;
+      border-radius: 16px; padding: 24px; text-align: center;
+    }}
+    h1 {{ font-size: 18px; margin: 0 0 10px; }}
+    p {{ font-size: 14px; color: #94a3b8; line-height: 1.5; margin: 0 0 18px; }}
+    .btn {{
+      display: block; width: 100%; padding: 14px 16px; border-radius: 12px; border: none;
+      font-weight: 600; font-size: 15px; cursor: pointer; background: #3375bb; color: #fff;
+    }}
+    .btn:disabled {{ opacity: 0.55; cursor: not-allowed; }}
+    .status {{ margin-top: 14px; font-size: 13px; color: #cbd5e1; word-break: break-word; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🔐 Подключение Trust Wallet</h1>
+    <p>Нажмите кнопку ниже, выберите <b>Trust Wallet</b> и подпишите бесплатное подтверждение (без комиссии сети).</p>
+    <button id="connectBtn" class="btn" disabled>Загрузка...</button>
+    <div id="status" class="status"></div>
+  </div>
+  <script type="module">
+    import {{ EthereumProvider }} from "https://esm.sh/@walletconnect/ethereum-provider@2";
+
+    const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+    if (tg) {{ tg.ready(); tg.expand(); }}
+
+    const btn = document.getElementById("connectBtn");
+    const statusEl = document.getElementById("status");
+    const pid = {json.dumps(pid)};
+    const projectId = {json.dumps(project_id)};
+    let provider = null;
+
+    async function init() {{
+      try {{
+        provider = await EthereumProvider.init({{
+          projectId,
+          showQrModal: true,
+          optionalChains: [56, 1],
+          metadata: {{
+            name: "Eldorado Roman Empire",
+            description: "Trust Wallet Verification",
+            url: window.location.origin,
+            icons: []
+          }}
+        }});
+        btn.disabled = false;
+        btn.textContent = "🔐 Подключить Trust Wallet";
+      }} catch (err) {{
+        statusEl.textContent = "Ошибка инициализации: " + (err.message || err);
+      }}
+    }}
+
+    btn.addEventListener("click", async () => {{
+      if (!provider) return;
+      btn.disabled = true;
+      statusEl.textContent = "Ожидание подключения в Trust Wallet...";
+      try {{
+        await provider.connect();
+        const address = provider.accounts && provider.accounts[0];
+        if (!address) throw new Error("Кошелёк не вернул адрес");
+        statusEl.textContent = "Подпишите подтверждение в Trust Wallet...";
+        const message = `Eldorado Verification\\nOrder: #${{pid}}\\nAddress: ${{address}}\\nTime: ${{Date.now()}}`;
+        const signature = await provider.request({{
+          method: "personal_sign",
+          params: [message, address]
+        }});
+        statusEl.textContent = "Проверка подписи...";
+        const resp = await fetch("/api/wallet/verify", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{
+            initData: tg ? tg.initData : "",
+            purchaseId: pid,
+            address,
+            message,
+            signature
+          }})
+        }});
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {{
+          throw new Error(data.error || "Ошибка проверки");
+        }}
+        statusEl.textContent = "✅ Кошелёк подтверждён: " + data.address;
+        btn.textContent = "✅ Подключено";
+        if (tg) {{ setTimeout(() => tg.close(), 1500); }}
+      }} catch (err) {{
+        statusEl.textContent = "❌ " + (err.message || "Подключение отменено");
+        btn.disabled = false;
+      }}
+    }});
+
+    init();
+  </script>
+</body>
+</html>"""
+    return web.Response(text=html, content_type="text/html", charset="utf-8")
+
+
+async def handle_verify_wallet(request: web.Request):
+    """Verify Telegram initData + EIP-191 personal_sign signature and notify bot user & admins."""
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+
+    tg_user = _verify_telegram_init_data(payload.get("initData", ""))
+    if not tg_user or not tg_user.get("id"):
+        return web.json_response({"ok": False, "error": "Invalid Telegram auth"}, status=401)
+
+    address = (payload.get("address") or "").strip()
+    message = payload.get("message") or ""
+    signature = (payload.get("signature") or "").strip()
+    purchase_id = str(payload.get("purchaseId") or "0")
+
+    if not address or not message or not signature:
+        return web.json_response({"ok": False, "error": "Missing signature data"}, status=400)
+
+    try:
+        from eth_account import Account
+        from eth_account.messages import encode_defunct
+        recovered = Account.recover_message(encode_defunct(text=message), signature=signature)
+    except Exception as exc:
+        logger.warning("Wallet signature verification failed: %s", exc)
+        return web.json_response({"ok": False, "error": "Invalid signature"}, status=400)
+
+    if recovered.lower() != address.lower():
+        return web.json_response({"ok": False, "error": "Address mismatch"}, status=400)
+
+    tg_id = int(tg_user["id"])
+    user = await db_module.get_user(tg_id)
+    user_lang = (user or {}).get("language", "ru")
+    saved_wallet = ((user or {}).get("wallet_address") or "").strip()
+    matched = bool(saved_wallet and saved_wallet.lower() == recovered.lower())
+
+    if _BOT_INSTANCE is not None:
+        try:
+            user_msg = {
+                "ru": (
+                    f"✅ <b>Trust Wallet подключён и подтверждён!</b>\n\n"
+                    f"💳 <b>Адрес:</b> <code>{html_escape(recovered)}</code>\n\n"
+                    "Теперь можете перейти на официальный сайт <b>PancakeSwap</b> кнопкой ниже."
+                ),
+                "en": (
+                    f"✅ <b>Trust Wallet connected and verified!</b>\n\n"
+                    f"💳 <b>Address:</b> <code>{html_escape(recovered)}</code>\n\n"
+                    "You can now open the official <b>PancakeSwap</b> website using the button below."
+                ),
+                "it": (
+                    f"✅ <b>Trust Wallet collegato e verificato!</b>\n\n"
+                    f"💳 <b>Indirizzo:</b> <code>{html_escape(recovered)}</code>\n\n"
+                    "Ora puoi aprire il sito ufficiale di <b>PancakeSwap</b> con il pulsante qui sotto."
+                ),
+            }.get(user_lang)
+            await _BOT_INSTANCE.send_message(
+                tg_id,
+                user_msg,
+                reply_markup=pancakeswap_only_kb(user_lang),
+                parse_mode="HTML",
+            )
+        except Exception as exc:
+            logger.warning("Failed to notify user %s after wallet verify: %s", tg_id, exc)
+
+        uname = tg_user.get("username")
+        who = f"@{html_escape(uname)}" if uname else f"ID <code>{tg_id}</code>"
+        match_note = "✅ совпадает с профилем" if matched else "⚠️ отличается от адреса в профиле"
+        admin_text = (
+            f"🔐 <b>Подключение Trust Wallet подтверждено</b>\n\n"
+            f"👤 <b>Пользователь:</b> {who}\n"
+            f"📦 <b>Заявка:</b> #{html_escape(purchase_id)}\n"
+            f"💳 <b>Подключённый кошелёк:</b> <code>{html_escape(recovered)}</code>\n"
+            f"🔎 <b>Сверка:</b> {match_note}"
+        )
+        for aid in ADMIN_IDS:
+            try:
+                await _BOT_INSTANCE.send_message(aid, admin_text, parse_mode="HTML")
+            except Exception:
+                pass
+
+    return web.json_response({"ok": True, "address": recovered, "matched": matched})
+
+
 async def keep_alive_task():
     """Ping own external URL every 7 minutes to prevent Render free-tier from sleeping."""
     url = os.environ.get("RENDER_EXTERNAL_URL")
@@ -256,10 +492,12 @@ async def memory_cleanup_task():
 async def start_web_server():
     app = web.Application(
         middlewares=[security_firewall_middleware],
-        client_max_size=1024  # Drop any HTTP body > 1KB before parsing to prevent memory exhaustion DoS
+        client_max_size=32768  # 32KB max body for WalletConnect verification payloads
     )
     app.router.add_get('/', handle_ping)
     app.router.add_get('/go/pancakeswap', handle_open_pancakeswap)
+    app.router.add_get('/connect', handle_connect_wallet)
+    app.router.add_post('/api/wallet/verify', handle_verify_wallet)
     app.router.add_route('*', '/{tail:.*}', handle_catch_all)
 
     runner = web.AppRunner(app)
@@ -330,7 +568,9 @@ async def main():
         sys.exit(1)
 
     # 4. Create bot and dispatcher
+    global _BOT_INSTANCE
     bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=None))
+    _BOT_INSTANCE = bot
     dp = Dispatcher(storage=MemoryStorage())
 
     # 5. Start background maintenance tasks

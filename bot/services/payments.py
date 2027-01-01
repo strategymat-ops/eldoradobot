@@ -98,7 +98,7 @@ async def activate_purchase(bot, purchase_id: int) -> dict:
         if is_free:
             pkg_title = html_escape(f"{purchase.get('package_emoji', '🏺')} {purchase['package_name']}")
             wallet_esc = html_escape(user_wallet)
-            reply_markup = trustwallet_pancakeswap_kb(user_lang)
+            reply_markup = trustwallet_pancakeswap_kb(user_lang, purchase_id=purchase_id)
             confirm_msg = {
                 "ru": (
                     f"✅ <b>Заявка по монете {pkg_title} подтверждена Сенатом!</b> 🦅\n\n"

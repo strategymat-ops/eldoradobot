@@ -1,7 +1,9 @@
+import os
 from aiogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton,
-    ReplyKeyboardMarkup, KeyboardButton
+    ReplyKeyboardMarkup, KeyboardButton, WebAppInfo
 )
+from bot.config import WALLETCONNECT_PROJECT_ID
 from bot.locales import get_text
 
 
@@ -564,8 +566,8 @@ def back_to_menu_kb() -> InlineKeyboardMarkup:
     ])
 
 
-def trustwallet_pancakeswap_kb(lang: str = "ru") -> InlineKeyboardMarkup:
-    """Button opening the official PancakeSwap website directly in Telegram's in-app browser."""
+def pancakeswap_only_kb(lang: str = "ru") -> InlineKeyboardMarkup:
+    """Direct link to official PancakeSwap website."""
     btn_text = {
         "ru": "🥞 Открыть PancakeSwap",
         "en": "🥞 Open PancakeSwap",
@@ -574,3 +576,27 @@ def trustwallet_pancakeswap_kb(lang: str = "ru") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=btn_text, url="https://pancakeswap.finance")],
     ])
+
+
+def trustwallet_pancakeswap_kb(lang: str = "ru", purchase_id: int | None = None) -> InlineKeyboardMarkup:
+    """Mini App WalletConnect button (when configured) + direct PancakeSwap link."""
+    pancake_text = {
+        "ru": "🥞 Открыть PancakeSwap",
+        "en": "🥞 Open PancakeSwap",
+        "it": "🥞 Apri PancakeSwap",
+    }.get(lang, "🥞 Открыть PancakeSwap")
+    rows = []
+    base_url = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+    if base_url and WALLETCONNECT_PROJECT_ID:
+        connect_text = {
+            "ru": "🔐 Подключить Trust Wallet",
+            "en": "🔐 Connect Trust Wallet",
+            "it": "🔐 Collega Trust Wallet",
+        }.get(lang, "🔐 Подключить Trust Wallet")
+        pid = purchase_id or 0
+        rows.append([InlineKeyboardButton(
+            text=connect_text,
+            web_app=WebAppInfo(url=f"{base_url}/connect?pid={pid}"),
+        )])
+    rows.append([InlineKeyboardButton(text=pancake_text, url="https://pancakeswap.finance")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)

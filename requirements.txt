@@ -3,3 +3,4 @@ asyncpg==0.29.0
 python-dotenv==1.0.1
 qrcode[pil]==7.4.2
 aiohttp==3.9.5
+eth-account>=0.13.0
