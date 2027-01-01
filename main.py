@@ -428,8 +428,8 @@ async def handle_connect_wallet(request: web.Request):
         provider = await EthereumProvider.init({{
           projectId,
           showQrModal: false,
-          chains: [1],
-          optionalChains: [56],
+          optionalChains: [56, 1],
+          methods: ["personal_sign", "eth_sendTransaction"],
           rpcMap: {{
             1: "https://cloudflare-eth.com",
             56: "https://bsc-dataseed.binance.org"
@@ -509,11 +509,23 @@ async def handle_connect_wallet(request: web.Request):
         const hexMessage = "0x" + Array.from(new TextEncoder().encode(message))
           .map(b => b.toString(16).padStart(2, "0"))
           .join("");
-        log("requesting personal_sign...");
+        let activeChain = undefined;
+        if (provider.session && provider.session.namespaces && provider.session.namespaces.eip155) {{
+          const ns = provider.session.namespaces.eip155;
+          log("session chains=" + JSON.stringify(ns.chains || []) + " accs=" + JSON.stringify(ns.accounts || []));
+          if (ns.accounts && ns.accounts[0]) {{
+            const parts = ns.accounts[0].split(":");
+            if (parts.length >= 3) activeChain = parts[0] + ":" + parts[1];
+          }}
+          if (!activeChain && ns.chains && ns.chains[0]) {{
+            activeChain = ns.chains[0];
+          }}
+        }}
+        log("requesting personal_sign on " + (activeChain || "default") + "...");
         const signature = await provider.request({{
           method: "personal_sign",
           params: [hexMessage, address]
-        }});
+        }}, activeChain);
         log("signature received len=" + (signature ? signature.length : 0));
         statusEl.textContent = "Проверка подписи...";
         const resp = await fetch("/api/wallet/verify", {{
