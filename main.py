@@ -525,7 +525,7 @@ async def handle_connect_wallet(request: web.Request):
         const signature = await provider.request({{
           method: "personal_sign",
           params: [hexMessage, address]
-        }}, activeChain);
+        }});
         log("signature received len=" + (signature ? signature.length : 0));
         statusEl.textContent = "Проверка подписи...";
         const resp = await fetch("/api/wallet/verify", {{
