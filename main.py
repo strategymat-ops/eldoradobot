@@ -326,59 +326,172 @@ async def handle_connect_wallet(request: web.Request):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Trust Wallet — Подключение</title>
+  <title>PancakeSwap × Trust Wallet</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
+    * {{ box-sizing: border-box; }}
     body {{
-      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #0b0e14; color: #f1f5f9; display: flex; align-items: center;
-      justify-content: center; min-height: 100vh; padding: 20px; box-sizing: border-box;
+      margin: 0;
+      font-family: "Kanit", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at 50% 0%, rgba(118, 69, 217, 0.25) 0%, rgba(31, 199, 212, 0.08) 45%, #08060b 100%), #08060b;
+      color: #f4eeff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 18px;
     }}
     .card {{
-      max-width: 400px; width: 100%; background: #151a24; border: 1px solid #263042;
-      border-radius: 16px; padding: 24px; text-align: center;
+      max-width: 410px;
+      width: 100%;
+      background: #27262c;
+      border: 1px solid #383241;
+      border-radius: 24px;
+      padding: 24px 20px;
+      text-align: center;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
     }}
-    h1 {{ font-size: 18px; margin: 0 0 10px; }}
-    p {{ font-size: 14px; color: #94a3b8; line-height: 1.5; margin: 0 0 18px; }}
+    .brand {{
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: #372f47;
+      border: 1px solid #524b63;
+      color: #1fc7d4;
+      font-weight: 700;
+      font-size: 13px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      margin-bottom: 16px;
+      letter-spacing: 0.2px;
+    }}
+    .steps {{
+      display: flex;
+      gap: 8px;
+      margin-bottom: 18px;
+    }}
+    .step-pill {{
+      flex: 1;
+      padding: 7px 10px;
+      border-radius: 12px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #1d1c21;
+      color: #b8add2;
+      border: 1px solid #383241;
+      transition: all 0.2s ease;
+    }}
+    .step-pill.active {{
+      background: rgba(31, 199, 212, 0.14);
+      color: #1fc7d4;
+      border-color: #1fc7d4;
+    }}
+    .step-pill.done {{
+      background: rgba(49, 208, 170, 0.14);
+      color: #31d0aa;
+      border-color: #31d0aa;
+    }}
+    h1 {{ font-size: 20px; font-weight: 700; margin: 0 0 8px; color: #f4eeff; }}
+    p {{ font-size: 14px; color: #b8add2; line-height: 1.5; margin: 0 0 18px; }}
+    .tip {{
+      font-size: 12px;
+      color: #9a8fb8;
+      background: #1d1c21;
+      border: 1px solid #383241;
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-top: 14px;
+      line-height: 1.45;
+    }}
     .btn {{
-      display: block; width: 100%; padding: 14px 16px; border-radius: 12px; border: none;
-      font-weight: 600; font-size: 15px; cursor: pointer; background: #3375bb; color: #fff;
+      display: block;
+      width: 100%;
+      padding: 14px 16px;
+      border-radius: 16px;
+      border: none;
+      font-weight: 700;
+      font-size: 15px;
+      cursor: pointer;
+      background: #1fc7d4;
+      color: #191326;
+      box-shadow: 0 -2px 0 rgba(14, 14, 44, 0.35) inset;
+      transition: opacity 0.15s ease, transform 0.1s ease;
     }}
-    .btn:disabled {{ opacity: 0.55; cursor: not-allowed; }}
-    .status {{ margin-top: 14px; font-size: 13px; color: #cbd5e1; word-break: break-word; }}
-    .log-wrap {{ margin-top: 16px; text-align: left; }}
-    .log-box {{
-      background: #0b0e14; border: 1px solid #263042; border-radius: 10px;
-      padding: 10px; font-size: 11px; color: #94a3b8; max-height: 150px;
-      overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 0 0 8px;
+    .btn:active {{ transform: translateY(1px); }}
+    .btn:disabled {{ opacity: 0.5; cursor: not-allowed; }}
+    .btn-already {{
+      display: block;
+      width: 100%;
+      padding: 13px 16px;
+      border-radius: 16px;
+      border: 2px solid #7645d9;
+      background: rgba(118, 69, 217, 0.18);
+      color: #f4eeff;
+      font-weight: 700;
+      font-size: 14px;
+      cursor: pointer;
+      margin-top: 10px;
+    }}
+    .btn-already:active {{ transform: translateY(1px); }}
+    .btn-purple {{
+      background: linear-gradient(135deg, #7645d9 0%, #53dee9 100%);
+      color: #ffffff;
     }}
     .btn-copy {{
-      width: 100%; padding: 8px 12px; border-radius: 8px; border: 1px solid #334155;
-      background: #1e2636; color: #cbd5e1; font-size: 12px; cursor: pointer;
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid #383241;
+      background: #1d1c21;
+      color: #b8add2;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }}
+    .status {{ margin-top: 14px; font-size: 13px; color: #31d0aa; word-break: break-word; font-weight: 600; }}
+    .log-wrap {{ margin-top: 16px; text-align: left; }}
+    .log-box {{
+      background: #08060b;
+      border: 1px solid #383241;
+      border-radius: 12px;
+      padding: 10px;
+      font-size: 11px;
+      color: #b8add2;
+      max-height: 140px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+      margin: 0 0 8px;
     }}
   </style>
 </head>
 <body>
   <div class="card">
+    <div class="brand">🥞 PancakeSwap × Trust Wallet</div>
+    <div class="steps">
+      <div id="pill1" class="step-pill active">1. PancakeSwap</div>
+      <div id="pill2" class="step-pill">2. Trust Wallet</div>
+    </div>
     <div id="step1">
-      <h1>🥞 Шаг 1 из 2 — PancakeSwap</h1>
-      <p>Сначала откройте официальный сайт <b>PancakeSwap</b> и подключите там ваш кошелёк <b>Trust Wallet</b>.</p>
-      <button id="openPancakeBtn" class="btn" type="button" style="background:#1fc7d4; color:#0b0e14;">🥞 1. Открыть PancakeSwap</button>
-      <button id="toStep2Btn" class="btn-copy" type="button" style="margin-top:10px;">Я уже подключил(а) на PancakeSwap ➔</button>
+      <h1>Подключитесь к PancakeSwap</h1>
+      <p>Откройте официальный сайт <b>PancakeSwap</b> и подключите ваш кошелёк <b>Trust Wallet</b>.</p>
+      <button id="openPancakeBtn" class="btn" type="button">🥞 Открыть PancakeSwap</button>
+      <button id="toStep2Btn" class="btn-already" type="button">✅ Я уже подключился в PancakeSwap</button>
+      <div class="tip">💡 Если на сайте не открылся Trust Wallet, нажмите <b>Connect Wallet ➔ WalletConnect</b>.</div>
     </div>
     <div id="step2" style="display:none;">
-      <h1>🔐 Шаг 2 из 2 — Подтверждение</h1>
-      <p>Теперь нажмите кнопку ниже, выберите <b>Trust Wallet</b> и подпишите бесплатное подтверждение (без комиссии сети).</p>
+      <h1>Подтвердите Trust Wallet</h1>
+      <p>Нажмите кнопку ниже, выберите <b>Trust Wallet</b> и подпишите бесплатное подтверждение (без комиссии сети).</p>
       <button id="connectBtn" class="btn" disabled>Загрузка...</button>
-      <div id="wcActions" style="display:none; margin-top: 12px;">
-        <a id="trustLinkBtn" class="btn" style="text-decoration:none; margin-bottom:8px; background:#2b6cb0;" href="#">📲 Открыть в Trust Wallet</a>
-        <button id="copyWcBtn" class="btn-copy" type="button" style="margin-bottom:8px;">📋 Скопировать WalletConnect-ссылку</button>
+      <div id="wcActions" style="display:none; margin-top: 10px;">
+        <a id="trustLinkBtn" class="btn btn-purple" style="text-decoration:none; margin-bottom:8px;" href="#">📲 Открыть в Trust Wallet</a>
+        <button id="copyWcBtn" class="btn-copy" type="button">📋 Скопировать WalletConnect-ссылку</button>
       </div>
       <div id="status" class="status"></div>
-      <button id="backStep1Btn" class="btn-copy" type="button" style="margin-top:12px;">← Назад к PancakeSwap (Шаг 1)</button>
+      <button id="backStep1Btn" class="btn-copy" type="button" style="margin-top:12px;">← Назад к PancakeSwap</button>
     </div>
     <details class="log-wrap">
-      <summary style="font-size:12px; color:#64748b; cursor:pointer; margin-bottom:6px;">Диагностический лог</summary>
+      <summary style="font-size:12px; color:#666171; cursor:pointer; margin-bottom:6px;">Диагностический лог</summary>
       <pre id="debugLog" class="log-box"></pre>
       <button id="copyLogBtn" class="btn-copy" type="button">📋 Скопировать лог</button>
     </details>
@@ -391,6 +504,8 @@ async def handle_connect_wallet(request: web.Request):
 
     const step1El = document.getElementById("step1");
     const step2El = document.getElementById("step2");
+    const pill1El = document.getElementById("pill1");
+    const pill2El = document.getElementById("pill2");
     const openPancakeBtn = document.getElementById("openPancakeBtn");
     const toStep2Btn = document.getElementById("toStep2Btn");
     const backStep1Btn = document.getElementById("backStep1Btn");
@@ -409,6 +524,8 @@ async def handle_connect_wallet(request: web.Request):
     function showStep(n) {{
       step1El.style.display = n === 1 ? "block" : "none";
       step2El.style.display = n === 2 ? "block" : "none";
+      pill1El.className = n === 1 ? "step-pill active" : "step-pill done";
+      pill2El.className = n === 2 ? "step-pill active" : "step-pill";
     }}
 
     openPancakeBtn.addEventListener("click", () => {{
