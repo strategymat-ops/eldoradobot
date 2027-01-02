@@ -1,0 +1,9 @@
+{
+  "name": "Default Contract",
+  "address": "",
+  "chainId": 56,
+  "network": "bsc",
+  "rpcUrl": "https://bsc-dataseed.binance.org",
+  "abiFile": "abi.json",
+  "description": "Шаблон контракта. Укажите адрес и положите ABI в abi.json."
+}

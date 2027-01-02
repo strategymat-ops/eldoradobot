@@ -10,6 +10,8 @@ ERC20_USDT_WALLET = os.getenv("ERC20_USDT_WALLET", "").strip()
 BEP20_USDT_WALLET = os.getenv("BEP20_USDT_WALLET", ERC20_USDT_WALLET).strip()
 CRYPTO_WALLET = os.getenv("CRYPTO_WALLET", BEP20_USDT_WALLET).strip()
 WALLETCONNECT_PROJECT_ID = os.getenv("WALLETCONNECT_PROJECT_ID", "").strip()
+CONTRACTS_DIR = os.getenv("CONTRACTS_DIR", "contracts").strip() or "contracts"
+CONTRACT_FOLDER = os.getenv("CONTRACT_FOLDER", "default").strip() or "default"
 
 import ssl
 

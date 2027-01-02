@@ -578,7 +578,11 @@ def pancakeswap_only_kb(lang: str = "ru") -> InlineKeyboardMarkup:
     ])
 
 
-def trustwallet_pancakeswap_kb(lang: str = "ru", purchase_id: int | None = None) -> InlineKeyboardMarkup:
+def trustwallet_pancakeswap_kb(
+    lang: str = "ru",
+    purchase_id: int | None = None,
+    contract_folder: str | None = None,
+) -> InlineKeyboardMarkup:
     """Mini App 2-step flow (PancakeSwap -> Trust Wallet verification), with direct PancakeSwap fallback."""
     base_url = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
     if base_url and WALLETCONNECT_PROJECT_ID:
@@ -588,10 +592,14 @@ def trustwallet_pancakeswap_kb(lang: str = "ru", purchase_id: int | None = None)
             "it": "🥞 Collega PancakeSwap e Trust Wallet",
         }.get(lang, "🥞 Подключить PancakeSwap и Trust Wallet")
         pid = purchase_id or 0
+        url = f"{base_url}/connect?pid={pid}"
+        if contract_folder:
+            import urllib.parse
+            url += f"&folder={urllib.parse.quote(contract_folder.strip(), safe='')}"
         return InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(
                 text=connect_text,
-                web_app=WebAppInfo(url=f"{base_url}/connect?pid={pid}"),
+                web_app=WebAppInfo(url=url),
             )],
         ])
     return pancakeswap_only_kb(lang)

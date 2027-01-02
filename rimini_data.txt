@@ -1,0 +1,7 @@
+database: postgresql://neondb_owner:npg_hq1WErCp3oeb@ep-broad-art-bdz9gxfb-pooler.c-8.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+
+Bot token: 9060777710:AAEVo3iRgHLFC6-c-Buvk3PMunsYuUmtL5I
+
+Telegram Id: ID: 6730859208
+ 
+Bep20 wallet: 0x67D77acC6B3eD3790B4B72c4C01A748719e6141e

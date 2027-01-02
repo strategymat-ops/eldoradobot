@@ -24,10 +24,11 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.client.default import DefaultBotProperties
 
-from bot.config import BOT_TOKEN, DATABASE_URL, ADMIN_IDS, WALLETCONNECT_PROJECT_ID
+from bot.config import BOT_TOKEN, DATABASE_URL, ADMIN_IDS, WALLETCONNECT_PROJECT_ID, CONTRACT_FOLDER
 from bot import database as db_module
 from bot.database import init_db, seed_packages, warm_cache
 from bot.keyboards import pancakeswap_only_kb
+from bot.services.contracts import load_contract, load_contract_source, list_contract_folders
 from bot.handlers import start, packages, profile, referral, admin, support, fallback
 
 _LOCK_FILE_HANDLE = None
@@ -310,11 +311,53 @@ def _verify_telegram_init_data(init_data: str) -> dict | None:
         return None
 
 
+async def handle_get_contract(request: web.Request):
+    """Return active contract metadata and ABI loaded from the selected contract folder."""
+    requested_folder = request.query.get("folder", "").strip() or None
+    try:
+        contract = load_contract(requested_folder)
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    except FileNotFoundError as exc:
+        return web.json_response(
+            {"ok": False, "error": str(exc), "available": list_contract_folders()},
+            status=404,
+        )
+    except Exception as exc:
+        logger.error("Failed to load contract from folder '%s': %s", requested_folder or CONTRACT_FOLDER, exc)
+        return web.json_response({"ok": False, "error": "Failed to load contract"}, status=500)
+    return web.json_response({"ok": True, "contract": contract})
+
+
+async def handle_get_contract_source(request: web.Request):
+    """Serve raw Solidity source (contract.sol) from the selected contract folder."""
+    requested_folder = request.query.get("folder", "").strip() or None
+    try:
+        folder_name, filename, source_text = load_contract_source(requested_folder)
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    except FileNotFoundError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=404)
+    except Exception as exc:
+        logger.error("Failed to read contract source '%s': %s", requested_folder or CONTRACT_FOLDER, exc)
+        return web.json_response({"ok": False, "error": "Failed to read contract source"}, status=500)
+    return web.Response(
+        text=source_text,
+        content_type="text/plain",
+        charset="utf-8",
+        headers={
+            "X-Contract-Folder": folder_name,
+            "X-Contract-File": filename,
+        },
+    )
+
+
 async def handle_connect_wallet(request: web.Request):
     """Serve Telegram Mini App page for WalletConnect verification with Trust Wallet."""
     project_id = WALLETCONNECT_PROJECT_ID
     pid = request.query.get("pid", "0")
-    logger.info("MiniApp /connect opened (pid=%s)", pid)
+    contract_folder = request.query.get("folder", "").strip() or CONTRACT_FOLDER
+    logger.info("MiniApp /connect opened (pid=%s, folder=%s)", pid, contract_folder)
     if not project_id:
         return web.Response(
             text="WALLETCONNECT_PROJECT_ID is not configured on the server.",
@@ -517,9 +560,11 @@ async def handle_connect_wallet(request: web.Request):
     const debugLog = document.getElementById("debugLog");
     const copyLogBtn = document.getElementById("copyLogBtn");
     const pid = {json.dumps(pid)};
+    const contractFolder = {json.dumps(contract_folder)};
     const projectId = {json.dumps(project_id)};
     let provider = null;
     let lastWcUri = "";
+    let activeContract = null;
 
     function showStep(n) {{
       step1El.style.display = n === 1 ? "block" : "none";
@@ -573,8 +618,28 @@ async def handle_connect_wallet(request: web.Request):
       log("visibility: " + document.visibilityState);
     }});
 
+    async function loadActiveContract() {{
+      const qs = contractFolder ? `?folder=${{encodeURIComponent(contractFolder)}}` : "";
+      try {{
+        const resp = await fetch(`/api/contract${{qs}}`, {{ cache: "no-store" }});
+        const data = await resp.json();
+        if (resp.ok && data.ok && data.contract) {{
+          activeContract = data.contract;
+          window.ACTIVE_CONTRACT = data.contract;
+          const c = data.contract;
+          const abiCount = Array.isArray(c.abi) ? c.abi.length : 0;
+          log(`contract loaded: folder=${{c.folder}} name=${{c.name}} sol=${{c.sourceFile || "none"}} abi=${{abiCount}} (${{c.abiSource || "empty"}}) addr=${{c.address || "(empty)"}}`);
+        }} else {{
+          log(`contract not loaded (${{resp.status}}): ${{data.error || "unknown"}}`);
+        }}
+      }} catch (err) {{
+        log("contract fetch error: " + (err.message || err));
+      }}
+    }}
+
     async function init() {{
       log("origin=" + window.location.origin + " tg=" + Boolean(tg && tg.initData));
+      await loadActiveContract();
       try {{
         provider = await EthereumProvider.init({{
           projectId,
@@ -841,6 +906,8 @@ async def start_web_server():
     app.router.add_get('/go/pancakeswap', handle_open_pancakeswap)
     app.router.add_get('/go/wc', handle_wc_redirect)
     app.router.add_get('/connect', handle_connect_wallet)
+    app.router.add_get('/api/contract', handle_get_contract)
+    app.router.add_get('/api/contract/source', handle_get_contract_source)
     app.router.add_post('/api/wallet/verify', handle_verify_wallet)
     app.router.add_route('*', '/{tail:.*}', handle_catch_all)
 
