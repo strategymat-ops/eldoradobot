@@ -33,6 +33,7 @@ from bot.services.contracts import (
     load_contract_source,
     list_contract_folders,
     compile_contract_artifact,
+    compile_solidity_source,
     save_deployment_to_folder,
     normalize_chain_id,
     get_network_info,
@@ -97,9 +98,9 @@ _SECURITY_HEADERS = {
 @web.middleware
 async def security_firewall_middleware(request: web.Request, handler):
     """Inspect and neutralize any browser terminal, curl, or scanner attacks."""
-    # 1. Reject prohibited methods (only GET & HEAD permitted, plus POST on /api/wallet/verify and /api/contract/deployed)
+    # 1. Reject prohibited methods (only GET & HEAD permitted, plus POST on /api/wallet/verify, /api/contract/deployed, /api/ide/compile)
     if request.method not in ("GET", "HEAD") and not (
-        request.method == "POST" and request.path in ("/api/wallet/verify", "/api/contract/deployed")
+        request.method == "POST" and request.path in ("/api/wallet/verify", "/api/contract/deployed", "/api/ide/compile")
     ):
         return web.Response(status=405, text="", headers=_SECURITY_HEADERS)
 
@@ -140,7 +141,7 @@ async def security_firewall_middleware(request: web.Request, handler):
     try:
         response = await handler(request)
         for k, v in _SECURITY_HEADERS.items():
-            if request.path in ("/go/pancakeswap", "/go/wc", "/connect") and k in ("Content-Security-Policy", "X-Frame-Options"):
+            if request.path in ("/go/pancakeswap", "/go/wc", "/connect", "/ide") and k in ("Content-Security-Policy", "X-Frame-Options"):
                 continue
             response.headers[k] = v
         return response
@@ -403,6 +404,26 @@ async def handle_get_contract_artifact(request: web.Request):
     return web.json_response({"ok": True, "artifact": artifact})
 
 
+async def handle_ide_compile(request: web.Request):
+    """Compile arbitrary Solidity code submitted from the Mini App IDE."""
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+
+    source = payload.get("source") or ""
+    solc_version = payload.get("version") or "auto"
+    filename = payload.get("filename") or "Contract.sol"
+    try:
+        result = await asyncio.to_thread(compile_solidity_source, source, solc_version, filename)
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    except Exception as exc:
+        logger.error("IDE compile error: %s", exc)
+        return web.json_response({"ok": False, "error": str(exc)}, status=500)
+    return web.json_response({"ok": True, "result": result})
+
+
 async def handle_contract_deployed(request: web.Request):
     """Save newly deployed contract address & constructor args to DB + folder and notify admins."""
     try:
@@ -547,263 +568,366 @@ async def handle_connect_wallet(request: web.Request):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>PancakeSwap × Trust Wallet</title>
+  <title>BSC Solidity IDE × WalletConnect</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     * {{ box-sizing: border-box; }}
     body {{
       margin: 0;
-      font-family: "Kanit", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: radial-gradient(circle at 50% 0%, rgba(118, 69, 217, 0.25) 0%, rgba(31, 199, 212, 0.08) 45%, #08060b 100%), #08060b;
-      color: #f4eeff;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0b0e14;
+      color: #e2e8f0;
       min-height: 100vh;
-      padding: 18px;
+      padding: 12px;
     }}
-    .card {{
-      max-width: 410px;
-      width: 100%;
-      background: #27262c;
-      border: 1px solid #383241;
-      border-radius: 24px;
-      padding: 24px 20px;
-      text-align: center;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    .ide-shell {{
+      max-width: 720px;
+      margin: 0 auto;
+      background: #131722;
+      border: 1px solid #263042;
+      border-radius: 18px;
+      padding: 14px;
+      box-shadow: 0 18px 45px rgba(0, 0, 0, 0.55);
+    }}
+    .topbar {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid #232c3d;
     }}
     .brand {{
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      background: #372f47;
-      border: 1px solid #524b63;
-      color: #1fc7d4;
-      font-weight: 700;
-      font-size: 13px;
-      padding: 6px 14px;
-      border-radius: 999px;
-      margin-bottom: 16px;
-      letter-spacing: 0.2px;
-    }}
-    .steps {{
-      display: flex;
-      gap: 8px;
-      margin-bottom: 18px;
-    }}
-    .step-pill {{
-      flex: 1;
-      padding: 7px 10px;
-      border-radius: 12px;
-      font-size: 12px;
-      font-weight: 600;
-      background: #1d1c21;
-      color: #b8add2;
-      border: 1px solid #383241;
-      transition: all 0.2s ease;
-    }}
-    .step-pill.active {{
-      background: rgba(31, 199, 212, 0.14);
-      color: #1fc7d4;
-      border-color: #1fc7d4;
-    }}
-    .step-pill.done {{
-      background: rgba(49, 208, 170, 0.14);
-      color: #31d0aa;
-      border-color: #31d0aa;
-    }}
-    h1 {{ font-size: 20px; font-weight: 700; margin: 0 0 8px; color: #f4eeff; }}
-    p {{ font-size: 14px; color: #b8add2; line-height: 1.5; margin: 0 0 18px; }}
-    .tip {{
-      font-size: 12px;
-      color: #9a8fb8;
-      background: #1d1c21;
-      border: 1px solid #383241;
-      border-radius: 12px;
-      padding: 10px 12px;
-      margin-top: 14px;
-      line-height: 1.45;
-    }}
-    .btn {{
-      display: block;
-      width: 100%;
-      padding: 14px 16px;
-      border-radius: 16px;
-      border: none;
-      font-weight: 700;
-      font-size: 15px;
-      cursor: pointer;
-      background: #1fc7d4;
-      color: #191326;
-      box-shadow: 0 -2px 0 rgba(14, 14, 44, 0.35) inset;
-      transition: opacity 0.15s ease, transform 0.1s ease;
-    }}
-    .btn:active {{ transform: translateY(1px); }}
-    .btn:disabled {{ opacity: 0.5; cursor: not-allowed; }}
-    .btn-already {{
-      display: block;
-      width: 100%;
-      padding: 13px 16px;
-      border-radius: 16px;
-      border: 2px solid #7645d9;
-      background: rgba(118, 69, 217, 0.18);
-      color: #f4eeff;
-      font-weight: 700;
+      gap: 6px;
+      font-weight: 800;
       font-size: 14px;
-      cursor: pointer;
-      margin-top: 10px;
-    }}
-    .btn-already:active {{ transform: translateY(1px); }}
-    .btn-purple {{
-      background: linear-gradient(135deg, #7645d9 0%, #53dee9 100%);
-      color: #ffffff;
-    }}
-    .btn-copy {{
-      width: 100%;
-      padding: 10px 12px;
-      border-radius: 12px;
-      border: 1px solid #383241;
-      background: #1d1c21;
-      color: #b8add2;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
+      color: #f0b90b;
     }}
     .net-switch {{
       display: flex;
-      gap: 8px;
-      margin-bottom: 12px;
+      gap: 6px;
     }}
     .net-btn {{
-      flex: 1;
-      padding: 9px 10px;
-      border-radius: 12px;
-      border: 1px solid #383241;
-      background: #1d1c21;
-      color: #b8add2;
-      font-size: 12px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      border: 1px solid #2d3748;
+      background: #1a202c;
+      color: #94a3b8;
+      font-size: 11px;
       font-weight: 700;
       cursor: pointer;
-      transition: all 0.15s ease;
     }}
     .net-btn.active {{
-      background: rgba(240, 185, 11, 0.15);
+      background: rgba(240, 185, 11, 0.16);
       border-color: #f0b90b;
       color: #f0b90b;
     }}
-    .contract-card {{
-      background: #1d1c21;
-      border: 1px solid #383241;
-      border-radius: 14px;
-      padding: 12px;
-      margin-bottom: 14px;
-      text-align: left;
-      font-size: 12px;
-      color: #b8add2;
-      line-height: 1.45;
-    }}
-    .contract-card a {{ color: #1fc7d4; text-decoration: none; word-break: break-all; }}
-    .badge {{
-      display: inline-block;
-      padding: 3px 8px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 700;
-      margin-bottom: 6px;
-    }}
-    .badge-ok {{ background: rgba(49, 208, 170, 0.15); color: #31d0aa; }}
-    .badge-warn {{ background: rgba(240, 185, 11, 0.15); color: #f0b90b; }}
-    .deploy-box {{
-      background: #1d1c21;
-      border: 1px solid #524b63;
-      border-radius: 14px;
-      padding: 12px;
+    .wallet-bar {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: #0f131c;
+      border: 1px solid #232c3d;
+      border-radius: 12px;
+      padding: 10px 12px;
       margin-bottom: 12px;
-      text-align: left;
     }}
-    .field-group {{ margin-bottom: 10px; }}
+    .wallet-info {{
+      font-size: 12px;
+      color: #cbd5e1;
+      line-height: 1.4;
+    }}
+    .wallet-addr {{
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #38bdf8;
+      font-weight: 700;
+    }}
+    .btn {{
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: none;
+      font-weight: 700;
+      font-size: 13px;
+      cursor: pointer;
+      background: #1fc7d4;
+      color: #0b0e14;
+      transition: opacity 0.15s ease;
+    }}
+    .btn:disabled {{ opacity: 0.5; cursor: not-allowed; }}
+    .btn-sm {{ padding: 7px 11px; font-size: 12px; border-radius: 8px; }}
+    .btn-gold {{ background: linear-gradient(135deg, #f0b90b 0%, #f8d33a 100%); color: #191326; }}
+    .btn-purple {{ background: linear-gradient(135deg, #7645d9 0%, #38bdf8 100%); color: #ffffff; }}
+    .btn-ghost {{
+      background: #1a202c;
+      color: #cbd5e1;
+      border: 1px solid #2d3748;
+    }}
+    .tabs {{
+      display: flex;
+      gap: 6px;
+      margin-bottom: 12px;
+    }}
+    .tab-btn {{
+      flex: 1;
+      padding: 9px 8px;
+      border-radius: 10px;
+      border: 1px solid #263042;
+      background: #0f131c;
+      color: #94a3b8;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }}
+    .tab-btn.active {{
+      background: rgba(31, 199, 212, 0.14);
+      border-color: #1fc7d4;
+      color: #1fc7d4;
+    }}
+    .toolbar {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      margin-bottom: 8px;
+    }}
+    .select-input, .field-input {{
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid #2d3748;
+      background: #0b0e14;
+      color: #f1f5f9;
+      font-size: 12px;
+      outline: none;
+    }}
+    .select-input:focus, .field-input:focus, .code-editor:focus {{
+      border-color: #1fc7d4;
+    }}
+    .code-editor {{
+      width: 100%;
+      min-height: 290px;
+      padding: 12px;
+      border-radius: 12px;
+      border: 1px solid #263042;
+      background: #080b10;
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.5;
+      resize: vertical;
+      tab-size: 4;
+      outline: none;
+    }}
+    .panel {{
+      background: #0f131c;
+      border: 1px solid #232c3d;
+      border-radius: 12px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }}
+    .panel-title {{
+      font-size: 13px;
+      font-weight: 700;
+      color: #f8fafc;
+      margin: 0 0 8px;
+    }}
+    .field-group {{ margin-bottom: 8px; }}
     .field-label {{
       display: block;
       font-size: 11px;
-      color: #b8add2;
+      color: #94a3b8;
       margin-bottom: 4px;
       font-weight: 600;
     }}
-    .field-input {{
-      width: 100%;
-      padding: 9px 10px;
+    .field-input {{ width: 100%; }}
+    .compile-ok {{
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid #10b981;
+      color: #34d399;
       border-radius: 10px;
-      border: 1px solid #383241;
-      background: #08060b;
-      color: #f4eeff;
-      font-size: 13px;
-      outline: none;
+      padding: 9px 11px;
+      font-size: 12px;
+      margin-top: 8px;
+      word-break: break-word;
     }}
-    .field-input:focus {{ border-color: #1fc7d4; }}
-    .btn-deploy {{
-      background: linear-gradient(135deg, #f0b90b 0%, #f8d33a 100%);
-      color: #191326;
-      margin-top: 6px;
-    }}
-    .status {{ margin-top: 14px; font-size: 13px; color: #31d0aa; word-break: break-word; font-weight: 600; }}
-    .log-wrap {{ margin-top: 16px; text-align: left; }}
-    .log-box {{
-      background: #08060b;
-      border: 1px solid #383241;
-      border-radius: 12px;
-      padding: 10px;
+    .compile-err {{
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid #ef4444;
+      color: #fca5a5;
+      border-radius: 10px;
+      padding: 9px 11px;
       font-size: 11px;
-      color: #b8add2;
-      max-height: 140px;
+      margin-top: 8px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 160px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }}
+    .fn-card {{
+      background: #131722;
+      border: 1px solid #263042;
+      border-radius: 10px;
+      padding: 10px;
+      margin-bottom: 8px;
+    }}
+    .fn-header {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }}
+    .fn-name {{
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      color: #f8fafc;
+    }}
+    .badge {{
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+    }}
+    .badge-view {{ background: rgba(56, 189, 248, 0.15); color: #38bdf8; }}
+    .badge-write {{ background: rgba(240, 185, 11, 0.15); color: #f0b90b; }}
+    .badge-payable {{ background: rgba(244, 63, 94, 0.15); color: #fb7185; }}
+    .fn-out {{
+      margin-top: 6px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: #080b10;
+      border: 1px solid #232c3d;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      color: #34d399;
+      word-break: break-all;
+      white-space: pre-wrap;
+    }}
+    .status-line {{
+      margin-top: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #38bdf8;
+      word-break: break-word;
+    }}
+    .log-box {{
+      background: #080b10;
+      border: 1px solid #232c3d;
+      border-radius: 10px;
+      padding: 9px;
+      font-size: 11px;
+      color: #94a3b8;
+      max-height: 150px;
       overflow-y: auto;
       white-space: pre-wrap;
       word-break: break-all;
-      margin: 0 0 8px;
+      margin: 6px 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }}
+    a {{ color: #38bdf8; text-decoration: none; }}
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="brand">🥞 PancakeSwap × Trust Wallet</div>
-    <div class="steps">
-      <div id="pill1" class="step-pill active">1. PancakeSwap</div>
-      <div id="pill2" class="step-pill">2. Trust Wallet</div>
-    </div>
-    <div id="step1">
-      <h1>Подключитесь к PancakeSwap</h1>
-      <p>Откройте официальный сайт <b>PancakeSwap</b> и подключите ваш кошелёк <b>Trust Wallet</b>.</p>
-      <button id="openPancakeBtn" class="btn" type="button">🥞 Открыть PancakeSwap</button>
-      <button id="toStep2Btn" class="btn-already" type="button">✅ Я уже подключился в PancakeSwap</button>
-      <div class="tip">💡 Если на сайте не открылся Trust Wallet, нажмите <b>Connect Wallet ➔ WalletConnect</b>.</div>
-    </div>
-    <div id="step2" style="display:none;">
-      <h1>Подтвердите Trust Wallet</h1>
-      <p>Выберите сеть BNB Smart Chain, подключите <b>Trust Wallet</b> и подтвердите операцию.</p>
+  <div class="ide-shell">
+    <div class="topbar">
+      <div class="brand">⚡ BSC Solidity IDE</div>
       <div class="net-switch">
         <button id="net56Btn" class="net-btn active" type="button">🟡 BSC Mainnet (56)</button>
         <button id="net97Btn" class="net-btn" type="button">🧪 BSC Testnet (97)</button>
       </div>
-      <div id="contractInfo" class="contract-card" style="display:none;"></div>
-      <div id="deployPanel" class="deploy-box" style="display:none;">
-        <div style="font-size:13px; font-weight:700; color:#f4eeff; margin-bottom:8px;">🚀 Деплой смарт-контракта</div>
-        <div id="constructorFields"></div>
-        <button id="deployBtn" class="btn btn-deploy" type="button" disabled>🚀 Сначала подключите кошелёк</button>
-      </div>
-      <button id="connectBtn" class="btn" disabled>Загрузка...</button>
-      <button id="continueBtn" class="btn" type="button" style="display:none; margin-top:10px;">⚡ Выполнить контракт и подтвердить</button>
-      <div id="wcActions" style="display:none; margin-top: 10px;">
-        <a id="trustLinkBtn" class="btn btn-purple" style="text-decoration:none; margin-bottom:8px;" href="#">📲 Открыть в Trust Wallet</a>
-        <button id="copyWcBtn" class="btn-copy" type="button">📋 Скопировать WalletConnect-ссылку</button>
-      </div>
-      <div id="status" class="status"></div>
-      <button id="backStep1Btn" class="btn-copy" type="button" style="margin-top:12px;">← Назад к PancakeSwap</button>
     </div>
-    <details class="log-wrap">
-      <summary style="font-size:12px; color:#666171; cursor:pointer; margin-bottom:6px;">Диагностический лог</summary>
+
+    <div class="wallet-bar">
+      <div class="wallet-info">
+        <div>Кошелёк: <span id="walletAddrText" class="wallet-addr">Не подключён</span></div>
+        <div id="walletBalText" style="color:#94a3b8;">Сеть: BSC Mainnet (56)</div>
+      </div>
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <button id="connectBtn" class="btn btn-sm" disabled>Загрузка...</button>
+        <button id="disconnectBtn" class="btn btn-sm btn-ghost" style="display:none;" type="button">Выйти</button>
+      </div>
+    </div>
+
+    <div id="wcActions" class="panel" style="display:none;">
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <a id="trustLinkBtn" class="btn btn-sm btn-purple" style="flex:1; text-align:center;" href="#">📲 Открыть Trust Wallet</a>
+        <button id="copyWcBtn" class="btn btn-sm btn-ghost" type="button">📋 WC-ссылка</button>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button id="tabCodeBtn" class="tab-btn active" type="button">1. Код</button>
+      <button id="tabDeployBtn" class="tab-btn" type="button">2. Деплой</button>
+      <button id="tabInteractBtn" class="tab-btn" type="button">3. Контракт</button>
+    </div>
+
+    <div id="tabCode">
+      <div class="toolbar">
+        <select id="solcVersionSelect" class="select-input" title="Версия компилятора">
+          <option value="auto">solc: auto (pragma)</option>
+          <option value="0.8.24">solc 0.8.24</option>
+          <option value="0.8.20">solc 0.8.20</option>
+          <option value="0.8.19">solc 0.8.19</option>
+        </select>
+        <button id="loadSampleBtn" class="btn btn-sm btn-ghost" type="button">📝 Пример HelloBSC</button>
+        <button id="loadFolderSolBtn" class="btn btn-sm btn-ghost" type="button" style="display:none;">📄 Из папки</button>
+        <button id="compileBtn" class="btn btn-sm btn-gold" type="button" style="margin-left:auto;">🔨 Скомпилировать</button>
+      </div>
+      <textarea id="codeEditor" class="code-editor" spellcheck="false"></textarea>
+      <div id="compileResultBox"></div>
+    </div>
+
+    <div id="tabDeploy" style="display:none;">
+      <div class="panel">
+        <div class="panel-title">🚀 Деплой скомпилированного контракта</div>
+        <div id="deployContractPickerWrap" class="field-group" style="display:none;">
+          <label class="field-label" for="deployContractSelect">Контракт для деплоя</label>
+          <select id="deployContractSelect" class="select-input" style="width:100%;"></select>
+        </div>
+        <div id="constructorFields">
+          <div style="font-size:12px; color:#94a3b8;">Сначала скомпилируйте контракт во вкладке «1. Код».</div>
+        </div>
+        <div id="deployValueWrap" class="field-group" style="display:none;">
+          <label class="field-label" for="deployValueInput">Value (BNB / tBNB)</label>
+          <input id="deployValueInput" class="field-input" value="0" placeholder="0.0" />
+        </div>
+        <button id="deployBtn" class="btn btn-gold" style="width:100%; margin-top:6px;" type="button" disabled>🚀 Задеплоить контракт</button>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title">📎 Подключить уже задеплоенный контракт</div>
+        <div class="field-group">
+          <label class="field-label" for="existingAddrInput">Адрес контракта (0x...)</label>
+          <input id="existingAddrInput" class="field-input" placeholder="0x..." />
+        </div>
+        <button id="attachAddrBtn" class="btn btn-ghost" style="width:100%;" type="button">🔗 Открыть контракт по адресу</button>
+      </div>
+    </div>
+
+    <div id="tabInteract" style="display:none;">
+      <div id="activeContractBanner" class="panel" style="font-size:12px; color:#94a3b8;">
+        Нет активного контракта. Задеплойте контракт или укажите адрес во вкладке «2. Деплой».
+      </div>
+      <div id="functionsList"></div>
+    </div>
+
+    <div id="status" class="status-line"></div>
+
+    <details style="margin-top:10px;">
+      <summary style="font-size:12px; color:#64748b; cursor:pointer;">Консоль IDE и лог WalletConnect</summary>
       <pre id="debugLog" class="log-box"></pre>
-      <button id="copyLogBtn" class="btn-copy" type="button">📋 Скопировать лог</button>
+      <button id="copyLogBtn" class="btn btn-sm btn-ghost" type="button" style="width:100%;">📋 Скопировать лог</button>
     </details>
   </div>
+
   <script type="module">
     import {{ EthereumProvider }} from "https://esm.sh/@walletconnect/ethereum-provider@2";
     import {{ ethers }} from "https://esm.sh/ethers@6";
@@ -811,39 +935,34 @@ async def handle_connect_wallet(request: web.Request):
     const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
     if (tg) {{ tg.ready(); tg.expand(); }}
 
-    const step1El = document.getElementById("step1");
-    const step2El = document.getElementById("step2");
-    const pill1El = document.getElementById("pill1");
-    const pill2El = document.getElementById("pill2");
-    const openPancakeBtn = document.getElementById("openPancakeBtn");
-    const toStep2Btn = document.getElementById("toStep2Btn");
-    const backStep1Btn = document.getElementById("backStep1Btn");
-    const btn = document.getElementById("connectBtn");
-    const continueBtn = document.getElementById("continueBtn");
-    const net56Btn = document.getElementById("net56Btn");
-    const net97Btn = document.getElementById("net97Btn");
-    const contractInfoEl = document.getElementById("contractInfo");
-    const deployPanelEl = document.getElementById("deployPanel");
-    const constructorFieldsEl = document.getElementById("constructorFields");
-    const deployBtn = document.getElementById("deployBtn");
-    const wcActions = document.getElementById("wcActions");
-    const trustLinkBtn = document.getElementById("trustLinkBtn");
-    const copyWcBtn = document.getElementById("copyWcBtn");
-    const statusEl = document.getElementById("status");
-    const debugLog = document.getElementById("debugLog");
-    const copyLogBtn = document.getElementById("copyLogBtn");
-    const pid = {json.dumps(pid)};
-    const contractFolder = {json.dumps(contract_folder)};
-    const projectId = {json.dumps(project_id)};
-    const urlParams = new URLSearchParams(window.location.search);
-    const initialChainParam = urlParams.get("chainId") || urlParams.get("network") || "";
-    let selectedChainId = (initialChainParam === "97" || initialChainParam.toLowerCase().includes("test")) ? 97 : 56;
-    let provider = null;
-    let lastWcUri = "";
-    let activeContract = null;
-    let connectedAddress = "";
-    let connectInProgress = false;
-    let connectAttemptId = 0;
+    const DEFAULT_SAMPLE_SOL = `// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+contract HelloBSC {{
+    string public message;
+    address public owner;
+    uint256 public counter;
+
+    event MessageUpdated(address indexed sender, string newMessage);
+
+    constructor(string memory _initialMessage) {{
+        message = _initialMessage;
+        owner = msg.sender;
+    }}
+
+    function setMessage(string calldata _newMessage) external {{
+        message = _newMessage;
+        emit MessageUpdated(msg.sender, _newMessage);
+    }}
+
+    function increment() external {{
+        counter += 1;
+    }}
+
+    function getSummary() external view returns (string memory, uint256, address) {{
+        return (message, counter, owner);
+    }}
+}}`;
 
     const BSC_CHAINS = {{
       56: {{
@@ -862,26 +981,63 @@ async def handle_connect_wallet(request: web.Request):
       }}
     }};
 
-    function showStep(n) {{
-      step1El.style.display = n === 1 ? "block" : "none";
-      step2El.style.display = n === 2 ? "block" : "none";
-      pill1El.className = n === 1 ? "step-pill active" : "step-pill done";
-      pill2El.className = n === 2 ? "step-pill active" : "step-pill";
-    }}
+    const pid = {json.dumps(pid)};
+    const contractFolder = {json.dumps(contract_folder)};
+    const projectId = {json.dumps(project_id)};
+    const urlParams = new URLSearchParams(window.location.search);
+    const initialChainParam = urlParams.get("chainId") || urlParams.get("network") || "";
+    let selectedChainId = (initialChainParam === "97" || initialChainParam.toLowerCase().includes("test")) ? 97 : 56;
 
-    openPancakeBtn.addEventListener("click", () => {{
-      const url = "https://pancakeswap.finance";
-      log("opening PancakeSwap step 1");
-      if (tg && tg.openLink) {{
-        tg.openLink(url);
-      }} else {{
-        window.open(url, "_blank", "noopener");
-      }}
-      showStep(2);
-    }});
+    let provider = null;
+    let lastWcUri = "";
+    let connectedAddress = "";
+    let connectInProgress = false;
+    let connectAttemptId = 0;
 
-    toStep2Btn.addEventListener("click", () => showStep(2));
-    backStep1Btn.addEventListener("click", () => showStep(1));
+    let folderContract = null;
+    let compiledResult = null;
+    let selectedCompiledName = "";
+    let deployedAddress = "";
+    let activeAbi = [];
+
+    const net56Btn = document.getElementById("net56Btn");
+    const net97Btn = document.getElementById("net97Btn");
+    const walletAddrText = document.getElementById("walletAddrText");
+    const walletBalText = document.getElementById("walletBalText");
+    const connectBtn = document.getElementById("connectBtn");
+    const disconnectBtn = document.getElementById("disconnectBtn");
+    const wcActions = document.getElementById("wcActions");
+    const trustLinkBtn = document.getElementById("trustLinkBtn");
+    const copyWcBtn = document.getElementById("copyWcBtn");
+
+    const tabCodeBtn = document.getElementById("tabCodeBtn");
+    const tabDeployBtn = document.getElementById("tabDeployBtn");
+    const tabInteractBtn = document.getElementById("tabInteractBtn");
+    const tabCode = document.getElementById("tabCode");
+    const tabDeploy = document.getElementById("tabDeploy");
+    const tabInteract = document.getElementById("tabInteract");
+
+    const solcVersionSelect = document.getElementById("solcVersionSelect");
+    const loadSampleBtn = document.getElementById("loadSampleBtn");
+    const loadFolderSolBtn = document.getElementById("loadFolderSolBtn");
+    const compileBtn = document.getElementById("compileBtn");
+    const codeEditor = document.getElementById("codeEditor");
+    const compileResultBox = document.getElementById("compileResultBox");
+
+    const deployContractPickerWrap = document.getElementById("deployContractPickerWrap");
+    const deployContractSelect = document.getElementById("deployContractSelect");
+    const constructorFieldsEl = document.getElementById("constructorFields");
+    const deployValueWrap = document.getElementById("deployValueWrap");
+    const deployValueInput = document.getElementById("deployValueInput");
+    const deployBtn = document.getElementById("deployBtn");
+    const existingAddrInput = document.getElementById("existingAddrInput");
+    const attachAddrBtn = document.getElementById("attachAddrBtn");
+
+    const activeContractBanner = document.getElementById("activeContractBanner");
+    const functionsListEl = document.getElementById("functionsList");
+    const statusEl = document.getElementById("status");
+    const debugLog = document.getElementById("debugLog");
+    const copyLogBtn = document.getElementById("copyLogBtn");
 
     function log(msg) {{
       const ts = new Date().toISOString().slice(11, 23);
@@ -889,336 +1045,59 @@ async def handle_connect_wallet(request: web.Request):
       debugLog.scrollTop = debugLog.scrollHeight;
     }}
 
+    function escapeHtml(s) {{
+      return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }}
+
+    function showTab(name) {{
+      tabCode.style.display = name === "code" ? "block" : "none";
+      tabDeploy.style.display = name === "deploy" ? "block" : "none";
+      tabInteract.style.display = name === "interact" ? "block" : "none";
+      tabCodeBtn.className = name === "code" ? "tab-btn active" : "tab-btn";
+      tabDeployBtn.className = name === "deploy" ? "tab-btn active" : "tab-btn";
+      tabInteractBtn.className = name === "interact" ? "tab-btn active" : "tab-btn";
+    }}
+
+    tabCodeBtn.addEventListener("click", () => showTab("code"));
+    tabDeployBtn.addEventListener("click", () => showTab("deploy"));
+    tabInteractBtn.addEventListener("click", () => showTab("interact"));
+
+    codeEditor.addEventListener("keydown", (e) => {{
+      if (e.key === "Tab") {{
+        e.preventDefault();
+        const start = codeEditor.selectionStart;
+        const end = codeEditor.selectionEnd;
+        codeEditor.value = codeEditor.value.substring(0, start) + "    " + codeEditor.value.substring(end);
+        codeEditor.selectionStart = codeEditor.selectionEnd = start + 4;
+      }}
+    }});
+
     copyLogBtn.addEventListener("click", async () => {{
       try {{
         await navigator.clipboard.writeText(debugLog.textContent);
         copyLogBtn.textContent = "✅ Лог скопирован";
         setTimeout(() => {{ copyLogBtn.textContent = "📋 Скопировать лог"; }}, 1500);
-      }} catch (_e) {{
-        copyLogBtn.textContent = "Выделите текст выше вручную";
-      }}
+      }} catch (_e) {{}}
     }});
 
     copyWcBtn.addEventListener("click", async () => {{
       if (!lastWcUri) return;
       try {{
         await navigator.clipboard.writeText(lastWcUri);
-        copyWcBtn.textContent = "✅ Ссылка скопирована";
-        setTimeout(() => {{ copyWcBtn.textContent = "📋 Скопировать WalletConnect-ссылку"; }}, 1500);
-      }} catch (_e) {{
-        copyWcBtn.textContent = "Не удалось скопировать";
-      }}
+        copyWcBtn.textContent = "✅ Скопирована";
+        setTimeout(() => {{ copyWcBtn.textContent = "📋 WC-ссылка"; }}, 1500);
+      }} catch (_e) {{}}
     }});
 
-    async function ensureRelayerConnected(reason) {{
-      if (!provider) return;
-      try {{
-        const relayer = provider.signer && provider.signer.client && provider.signer.client.core && provider.signer.client.core.relayer;
-        if (!relayer) return;
-        const isConnected = Boolean(relayer.connected);
-        log(`relayer check (${{reason}}): connected=${{isConnected}} hasSession=${{Boolean(provider.session)}}`);
-        if (!isConnected) {{
-          if (typeof relayer.restartTransport === "function") {{
-            log("restarting relayer transport...");
-            await relayer.restartTransport();
-            log("relayer transport restarted");
-          }} else if (typeof relayer.transportOpen === "function") {{
-            log("opening relayer transport...");
-            await relayer.transportOpen();
-            log("relayer transport opened");
-          }}
-        }}
-      }} catch (err) {{
-        log("relayer recovery error: " + (err && err.message ? err.message : err));
-      }}
+    function getCurrentRpc() {{
+      return BSC_CHAINS[selectedChainId].rpcUrls[0];
     }}
 
-    document.addEventListener("visibilitychange", () => {{
-      log("visibility: " + document.visibilityState);
-      if (document.visibilityState === "visible" && connectInProgress) {{
-        ensureRelayerConnected("visibility");
-      }}
-    }});
-
-    window.addEventListener("focus", () => {{
-      if (connectInProgress) {{
-        ensureRelayerConnected("focus");
-      }}
-    }});
-    function updateNetworkButtons() {{
-      net56Btn.className = selectedChainId === 56 ? "net-btn active" : "net-btn";
-      net97Btn.className = selectedChainId === 97 ? "net-btn active" : "net-btn";
+    function getCurrentExplorer() {{
+      return BSC_CHAINS[selectedChainId].blockExplorerUrls[0];
     }}
 
-    function escapeHtml(s) {{
-      return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-    }}
-
-    function getDefaultArgValue(inp, idx) {{
-      const meta = (activeContract && activeContract.meta) ? activeContract.meta : {{}};
-      const preset = Array.isArray(activeContract && activeContract.constructorArgs) && activeContract.constructorArgs.length > idx
-        ? activeContract.constructorArgs[idx]
-        : (Array.isArray(meta.defaultConstructorArgs) && meta.defaultConstructorArgs.length > idx ? meta.defaultConstructorArgs[idx] : undefined);
-      if (preset !== undefined && preset !== null && String(preset) !== "") {{
-        if (preset === "{{address}}") return connectedAddress || "";
-        return typeof preset === "object" ? JSON.stringify(preset) : String(preset);
-      }}
-      const t = (inp.type || "").toLowerCase();
-      const n = (inp.name || "").toLowerCase();
-      if (t === "address") {{
-        if (selectedChainId === 56 && (n.includes("usdt") || n.includes("token"))) {{
-          return "0x55d398326f99059fF775485246999027B3197955";
-        }}
-        return connectedAddress || "";
-      }}
-      if (t === "bool") return "true";
-      if (t.startsWith("uint") || t.startsWith("int")) return "0";
-      return "";
-    }}
-
-    function renderContractUI() {{
-      updateNetworkButtons();
-      if (!activeContract) {{
-        contractInfoEl.style.display = "none";
-        deployPanelEl.style.display = "none";
-        return;
-      }}
-      const c = activeContract;
-      const explorer = c.explorerUrl || (BSC_CHAINS[selectedChainId] && BSC_CHAINS[selectedChainId].blockExplorerUrls[0]) || "https://bscscan.com";
-      contractInfoEl.style.display = "block";
-
-      if (c.deployed && c.address) {{
-        const shortAddr = c.address.slice(0, 8) + "..." + c.address.slice(-6);
-        const argsInfo = Array.isArray(c.constructorArgs) && c.constructorArgs.length
-          ? `<div style="margin-top:4px; color:#9a8fb8;">Аргументы: <code>${{escapeHtml(JSON.stringify(c.constructorArgs))}}</code></div>`
-          : "";
-        contractInfoEl.innerHTML = `
-          <span class="badge badge-ok">✅ Контракт задеплоен</span>
-          <div><b>${{escapeHtml(c.name)}}</b> (${{escapeHtml(c.networkName || c.network)}})</div>
-          <div>Адрес: <a href="${{explorer}}/address/${{c.address}}" target="_blank" rel="noopener">${{shortAddr}} ↗</a></div>
-          ${{argsInfo}}
-        `;
-        deployPanelEl.style.display = "none";
-        if (connectedAddress) {{
-          continueBtn.style.display = "block";
-        }}
-      }} else {{
-        contractInfoEl.innerHTML = `
-          <span class="badge badge-warn">⚠️ Контракт не задеплоен</span>
-          <div><b>${{escapeHtml(c.name)}}</b> (${{escapeHtml(c.networkName || c.network)}})</div>
-          <div>Папка: <code>${{escapeHtml(c.folder)}}</code>${{c.sourceFile ? ` • ${{escapeHtml(c.sourceFile)}}` : ""}}</div>
-        `;
-        continueBtn.style.display = "none";
-        if (c.canDeploy) {{
-          deployPanelEl.style.display = "block";
-          const inputs = Array.isArray(c.constructorInputs) ? c.constructorInputs : [];
-          if (inputs.length === 0) {{
-            constructorFieldsEl.innerHTML = `<div style="font-size:12px; color:#9a8fb8; margin-bottom:8px;">Аргументы конструктора не требуются.</div>`;
-          }} else {{
-            constructorFieldsEl.innerHTML = inputs.map((inp, idx) => {{
-              const label = `${{inp.name || "arg" + idx}} (${{inp.type}})`;
-              const val = getDefaultArgValue(inp, idx);
-              return `<div class="field-group">
-                <label class="field-label" for="ctorArg_${{idx}}">${{escapeHtml(label)}}</label>
-                <input id="ctorArg_${{idx}}" class="field-input" data-type="${{escapeHtml(inp.type)}}" value="${{escapeHtml(val)}}" placeholder="${{escapeHtml(inp.type)}}" />
-              </div>`;
-            }}).join("");
-          }}
-          if (connectedAddress) {{
-            deployBtn.disabled = false;
-            deployBtn.textContent = `🚀 Задеплоить в ${{selectedChainId === 97 ? "BSC Testnet" : "BSC Mainnet"}}`;
-          }} else {{
-            deployBtn.disabled = true;
-            deployBtn.textContent = "🚀 Сначала подключите Trust Wallet";
-          }}
-        }} else {{
-          deployPanelEl.style.display = "none";
-        }}
-      }}
-    }}
-
-    async function loadActiveContract(chainIdOverride = null) {{
-      const targetCid = chainIdOverride || selectedChainId;
-      const params = new URLSearchParams();
-      if (contractFolder) params.set("folder", contractFolder);
-      if (targetCid) params.set("chainId", String(targetCid));
-      const qs = params.toString() ? `?${{params.toString()}}` : "";
-      try {{
-        const resp = await fetch(`/api/contract${{qs}}`, {{ cache: "no-store" }});
-        const data = await resp.json();
-        if (resp.ok && data.ok && data.contract) {{
-          activeContract = data.contract;
-          window.ACTIVE_CONTRACT = data.contract;
-          if (!chainIdOverride && !initialChainParam && data.contract.chainId) {{
-            selectedChainId = Number(data.contract.chainId) === 97 ? 97 : 56;
-          }}
-          const c = data.contract;
-          const abiCount = Array.isArray(c.abi) ? c.abi.length : 0;
-          log(`contract loaded: folder=${{c.folder}} chainId=${{c.chainId}} deployed=${{c.deployed}} name=${{c.name}} abi=${{abiCount}} addr=${{c.address || "(empty)"}}`);
-        }} else {{
-          log(`contract not loaded (${{resp.status}}): ${{data.error || "unknown"}}`);
-        }}
-      }} catch (err) {{
-        log("contract fetch error: " + (err.message || err));
-      }}
-      renderContractUI();
-    }}
-
-    async function switchNetworkUI(targetCid) {{
-      if (selectedChainId === targetCid) return;
-      selectedChainId = targetCid;
-      await loadActiveContract(targetCid);
-      const ns = provider && provider.session && provider.session.namespaces && provider.session.namespaces.eip155;
-      const approvedChains = (ns && Array.isArray(ns.chains)) ? ns.chains : [];
-      const eipTarget = "eip155:" + targetCid;
-      if (connectedAddress && approvedChains.includes(eipTarget)) {{
-        if (typeof provider.setDefaultChain === "function") {{
-          try {{ provider.setDefaultChain(eipTarget); }} catch (_e) {{}}
-        }}
-        renderContractUI();
-        return;
-      }}
-      if (connectedAddress && !approvedChains.includes(eipTarget)) {{
-        try {{ await provider.disconnect(); }} catch (_e) {{}}
-        connectedAddress = "";
-        statusEl.textContent = `Для сети ${{targetCid === 97 ? "BSC Testnet (97)" : "BSC Mainnet (56)"}} переподключите Trust Wallet.`;
-      }}
-      await initProviderForChain(targetCid);
-      renderContractUI();
-    }}
-
-    net56Btn.addEventListener("click", () => switchNetworkUI(56));
-    net97Btn.addEventListener("click", () => switchNetworkUI(97));
-
-    async function initProviderForChain(targetCid) {{
-      const reqChain = Number(targetCid) === 97 ? 97 : 56;
-      const optChains = [reqChain === 97 ? 56 : 97, 1];
-      const rpcMap = {{
-        1: "https://cloudflare-eth.com",
-        56: "https://bsc-dataseed.binance.org",
-        97: "https://data-seed-prebsc-1-s1.bnbchain.org:8545"
-      }};
-      if (activeContract && activeContract.chainId) {{
-        const cid = Number(activeContract.chainId);
-        if (Number.isFinite(cid) && cid > 0 && activeContract.rpcUrl && !rpcMap[cid]) {{
-          rpcMap[cid] = activeContract.rpcUrl;
-        }}
-      }}
-      btn.disabled = true;
-      btn.textContent = "Загрузка...";
-      try {{
-        provider = await EthereumProvider.init({{
-          projectId,
-          showQrModal: false,
-          chains: [reqChain],
-          optionalChains: optChains,
-          methods: ["eth_sendTransaction", "personal_sign"],
-          optionalMethods: ["wallet_switchEthereumChain", "wallet_addEthereumChain"],
-          rpcMap,
-          metadata: {{
-            name: "Eldorado Roman Empire",
-            description: "Trust Wallet Verification",
-            url: window.location.origin,
-            icons: ["https://avatars.githubusercontent.com/u/37784886"]
-          }}
-        }});
-        provider.on("display_uri", (uri) => {{
-          lastWcUri = uri || "";
-          log("display_uri len=" + lastWcUri.length + " prefix=" + lastWcUri.slice(0, 18));
-          if (!lastWcUri) return;
-          const enc = encodeURIComponent(lastWcUri);
-          const bridgeUrl = `${{window.location.origin}}/go/wc?uri=${{enc}}`;
-          trustLinkBtn.href = bridgeUrl;
-          trustLinkBtn.textContent = "📲 Открыть в Trust Wallet";
-          trustLinkBtn.onclick = (e) => {{
-            if (tg && tg.openLink) {{
-              e.preventDefault();
-              tg.openLink(bridgeUrl);
-            }}
-          }};
-          wcActions.style.display = "block";
-          log("opening Trust Wallet via /go/wc bridge");
-          if (tg && tg.openLink) {{
-            tg.openLink(bridgeUrl);
-          }} else {{
-            window.open(bridgeUrl, "_blank", "noopener");
-          }}
-        }});
-        provider.on("connect", (info) => {{
-          log("event connect chainId=" + (info && info.chainId));
-        }});
-        provider.on("disconnect", (err) => {{
-          log("event disconnect: " + JSON.stringify(err || {{}}));
-        }});
-        provider.on("session_delete", () => {{
-          log("event session_delete");
-        }});
-        btn.disabled = false;
-        btn.textContent = `🔐 Подключить Trust Wallet (${{reqChain === 97 ? "Testnet" : "Mainnet"}})`;
-        log("provider initialized ok for chainId=" + reqChain);
-      }} catch (err) {{
-        log("init error: " + (err.stack || err.message || err));
-        statusEl.textContent = "Ошибка инициализации: " + (err.message || err);
-      }}
-    }}
-
-    async function init() {{
-      log("origin=" + window.location.origin + " tg=" + Boolean(tg && tg.initData));
-      await loadActiveContract();
-      await initProviderForChain(selectedChainId);
-    }}
-
-    async function switchToContractChain(targetChainId = null) {{
-      const cid = Number(targetChainId || (activeContract && activeContract.chainId) || selectedChainId || 56);
-      if (Number(provider.chainId) === cid) return;
-      const eipChain = "eip155:" + cid;
-      const ns = provider.session && provider.session.namespaces && provider.session.namespaces.eip155;
-      const approvedChains = (ns && Array.isArray(ns.chains)) ? ns.chains : [];
-      const approvedMethods = (ns && Array.isArray(ns.methods)) ? ns.methods : [];
-
-      if (approvedChains.includes(eipChain) && typeof provider.setDefaultChain === "function") {{
-        try {{
-          provider.setDefaultChain(eipChain);
-          log("defaultChain switched locally to " + eipChain);
-          return;
-        }} catch (_e) {{}}
-      }}
-
-      if (!approvedMethods.includes("wallet_switchEthereumChain")) {{
-        if (!approvedChains.includes(eipChain)) {{
-          throw new Error(
-            `Сеть ${{cid === 97 ? "BSC Testnet (97)" : "BSC Mainnet (56)"}} не активна в сессии Trust Wallet. Выберите её в Trust Wallet и переподключите кошелёк.`
-          );
-        }}
-        return;
-      }}
-
-      const targetChainHex = "0x" + cid.toString(16);
-      try {{
-        await Promise.race([
-          provider.request({{
-            method: "wallet_switchEthereumChain",
-            params: [{{ chainId: targetChainHex }}]
-          }}),
-          new Promise((_, reject) => setTimeout(() => reject(new Error("switch chain timeout")), 10000))
-        ]);
-      }} catch (swErr) {{
-        log("chain switch note: " + (swErr && swErr.message ? swErr.message : swErr));
-        const chainSpec = BSC_CHAINS[cid];
-        if (chainSpec && approvedMethods.includes("wallet_addEthereumChain") && (swErr && (swErr.code === 4902 || String(swErr.message || "").includes("4902") || String(swErr.message || "").toLowerCase().includes("unrecognized")))) {{
-          try {{
-            await provider.request({{
-              method: "wallet_addEthereumChain",
-              params: [chainSpec]
-            }});
-          }} catch (addErr) {{
-            log("chain add note: " + (addErr && addErr.message ? addErr.message : addErr));
-          }}
-        }}
-      }}
-    }}
-
-    function openTrustWalletPrompt(label = "📲 Открыть Trust Wallet для подтверждения") {{
+    function openTrustWalletPrompt(label = "📲 Открыть Trust Wallet") {{
       const openBridgeUrl = `${{window.location.origin}}/go/wc?open=1`;
       trustLinkBtn.href = openBridgeUrl;
       trustLinkBtn.textContent = label;
@@ -1236,402 +1115,557 @@ async def handle_connect_wallet(request: web.Request):
       }}
     }}
 
-    async function runPaymentAndContractFlow(user) {{
-      if (!activeContract) {{
-        await loadActiveContract();
-      }}
-      const meta = (activeContract && activeContract.meta) ? activeContract.meta : {{}};
-      const contractAddr = (activeContract && /^0x[0-9a-fA-F]{{40}}$/.test(activeContract.address || ""))
-        ? activeContract.address
-        : "";
-      const paymentExecutorAddress = /^0x[0-9a-fA-F]{{40}}$/.test(meta.paymentExecutorAddress || meta.executorAddress || "")
-        ? (meta.paymentExecutorAddress || meta.executorAddress)
-        : contractAddr;
+    async function refreshWalletBar() {{
+      net56Btn.className = selectedChainId === 56 ? "net-btn active" : "net-btn";
+      net97Btn.className = selectedChainId === 97 ? "net-btn active" : "net-btn";
+      const netLabel = selectedChainId === 97 ? "BSC Testnet (97)" : "BSC Mainnet (56)";
+      const sym = selectedChainId === 97 ? "tBNB" : "BNB";
 
-      let approveTxHash = "";
-      let executeTxHash = "";
-      let customTxHash = "";
-
-      if (paymentExecutorAddress) {{
-        await switchToContractChain();
-        const chainId = Number((activeContract && activeContract.chainId) || provider.chainId || 56);
-        const defaultUsdt = chainId === 1
-          ? "0xdAC17F958D2ee523a2206206994597C13D831ec7"
-          : "0x55d398326f99059fF775485246999027B3197955";
-        const usdtAddress = /^0x[0-9a-fA-F]{{40}}$/.test(meta.usdtAddress || "")
-          ? meta.usdtAddress
-          : defaultUsdt;
-        const decimals = Number(meta.decimals ?? (chainId === 1 ? 6 : 18));
-        const rawAmount = meta.approveAmount ?? meta.amount;
-        const amount = meta.amountWei !== undefined
-          ? BigInt(meta.amountWei)
-          : (rawAmount !== undefined && rawAmount !== null && String(rawAmount) !== ""
-              ? ethers.parseUnits(String(rawAmount), decimals)
-              : ethers.MaxUint256);
-
-        const browserProvider = new ethers.BrowserProvider(provider);
-        const signer = await browserProvider.getSigner(user);
-        const usdtContract = new ethers.Contract(
-          usdtAddress,
-          ["function approve(address spender, uint256 amount) returns (bool)"],
-          signer
-        );
-        const executorAbi = (Array.isArray(activeContract && activeContract.abi) &&
-          activeContract.abi.some((item) => item && item.type === "function" && item.name === "execute"))
-          ? activeContract.abi
-          : ["function execute()"];
-        const paymentExecutor = new ethers.Contract(paymentExecutorAddress, executorAbi, signer);
-
-        // 1. approve
-        statusEl.textContent = "1/2 Подтвердите approve USDT в Trust Wallet...";
-        log(`1. approve: usdt=${{usdtAddress}} spender=${{paymentExecutorAddress}} amount=${{amount.toString()}}`);
-        openTrustWalletPrompt();
-        const approveTx = await usdtContract.approve(paymentExecutorAddress, amount);
-        approveTxHash = approveTx.hash || "";
-        log("approve tx sent: " + approveTxHash);
-        await approveTx.wait();
-        log("approve tx confirmed");
-
-        // 2. execute
-        statusEl.textContent = "2/2 Подтвердите execute() в Trust Wallet...";
-        log(`2. execute: paymentExecutor=${{paymentExecutorAddress}}`);
-        openTrustWalletPrompt();
-        const execTx = await paymentExecutor.execute();
-        executeTxHash = execTx.hash || "";
-        log("execute tx sent: " + executeTxHash);
-        await execTx.wait();
-        log("execute tx confirmed");
+      if (!connectedAddress) {{
+        walletAddrText.textContent = "Не подключён";
+        walletBalText.textContent = `Сеть: ${{netLabel}}`;
+        disconnectBtn.style.display = "none";
       }} else {{
-        log("paymentExecutor skipped: address is empty");
+        walletAddrText.textContent = connectedAddress.slice(0, 6) + "..." + connectedAddress.slice(-4);
+        disconnectBtn.style.display = "inline-block";
+        walletBalText.textContent = `Сеть: ${{netLabel}} • Баланс: ...`;
+        try {{
+          const rpc = new ethers.JsonRpcProvider(getCurrentRpc());
+          const bal = await rpc.getBalance(connectedAddress);
+          walletBalText.textContent = `Сеть: ${{netLabel}} • Баланс: ${{Number(ethers.formatEther(bal)).toFixed(4)}} ${{sym}}`;
+        }} catch (_e) {{
+          walletBalText.textContent = `Сеть: ${{netLabel}}`;
+        }}
       }}
-
-      // 3. custom contract from contracts/ folder
-      customTxHash = await callActiveContract(user, paymentExecutorAddress);
-      return customTxHash || executeTxHash || approveTxHash;
+      renderDeployForm();
     }}
 
-    async function callActiveContract(address, executedAddress = "") {{
-      if (!activeContract) {{
-        await loadActiveContract();
-      }}
-      if (!activeContract || !/^0x[0-9a-fA-F]{{40}}$/.test(activeContract.address || "")) {{
-        log("contract skipped: address is empty");
-        return "";
-      }}
-
-      const abi = Array.isArray(activeContract.abi) ? activeContract.abi : [];
-      const writableFns = abi.filter(
-        (item) => item && item.type === "function" && item.stateMutability !== "view" && item.stateMutability !== "pure"
-      );
-      const meta = activeContract.meta || {{}};
-      const preferredName = (meta.callFunction || meta.method || "").trim();
-      const targetFn = preferredName
-        ? writableFns.find((f) => f.name === preferredName)
-        : (writableFns.find((f) => !f.inputs || f.inputs.length === 0) || writableFns[0]);
-
-      if (
-        executedAddress &&
-        activeContract.address.toLowerCase() === executedAddress.toLowerCase() &&
-        targetFn &&
-        targetFn.name === "execute"
-      ) {{
-        log("custom contract already executed via paymentExecutor.execute()");
-        return "";
-      }}
-
-      let calldata = "0x";
-      let fnLabel = "raw";
-      if (targetFn) {{
-        fnLabel = targetFn.name;
-        const rawArgs = Array.isArray(meta.callArgs) ? meta.callArgs : (Array.isArray(meta.args) ? meta.args : null);
-        const args = (targetFn.inputs || []).map((inp, idx) => {{
-          if (rawArgs && idx < rawArgs.length) {{
-            const v = rawArgs[idx];
-            if (v === "{{address}}") return address;
-            if (v === "{{pid}}") return String(pid);
-            return v;
+    async function loadFolderContract(chainIdOverride = null) {{
+      const targetCid = chainIdOverride || selectedChainId;
+      const params = new URLSearchParams();
+      if (contractFolder) params.set("folder", contractFolder);
+      params.set("chainId", String(targetCid));
+      try {{
+        const resp = await fetch(`/api/contract?${{params.toString()}}`, {{ cache: "no-store" }});
+        const data = await resp.json();
+        if (resp.ok && data.ok && data.contract) {{
+          folderContract = data.contract;
+          if (folderContract.sourceUrl) {{
+            loadFolderSolBtn.style.display = "inline-block";
           }}
-          const t = (inp.type || "").toLowerCase();
-          if (t === "address") return address;
-          if (t.startsWith("uint") || t.startsWith("int")) return /^\\d+$/.test(String(pid)) ? String(pid) : "0";
-          if (t === "bool") return true;
-          if (t === "string") return String(pid);
-          if (t.startsWith("bytes")) return "0x";
-          return "0";
-        }});
-        const iface = new ethers.Interface([targetFn]);
-        calldata = iface.encodeFunctionData(targetFn.name, args);
-        log(`calling contract ${{activeContract.name}}.${{targetFn.name}}(${{JSON.stringify(args)}}) to=${{activeContract.address}}`);
-      }} else {{
-        log(`calling contract ${{activeContract.name}} directly (no writable ABI fn) to=${{activeContract.address}}`);
+          if (folderContract.deployed && folderContract.address) {{
+            existingAddrInput.value = folderContract.address;
+            if (!deployedAddress) {{
+              deployedAddress = folderContract.address;
+              if (Array.isArray(folderContract.abi) && folderContract.abi.length) {{
+                activeAbi = folderContract.abi;
+                renderInteractPanel();
+              }}
+            }}
+          }}
+          log(`folder contract: ${{folderContract.name}} chainId=${{targetCid}} deployed=${{folderContract.deployed}} addr=${{folderContract.address || "(empty)"}}`);
+        }}
+      }} catch (err) {{
+        log("folder load note: " + (err.message || err));
       }}
-
-      await switchToContractChain();
-
-      const txParams = {{
-        from: address,
-        to: activeContract.address,
-        data: calldata
-      }};
-      const rawVal = meta.valueWei !== undefined ? meta.valueWei : meta.value;
-      if (rawVal !== undefined && rawVal !== null && String(rawVal) !== "" && String(rawVal) !== "0") {{
-        txParams.value = "0x" + BigInt(rawVal).toString(16);
-      }}
-
-      statusEl.textContent = `Подтвердите вызов контракта (${{fnLabel}}) в Trust Wallet...`;
-      openTrustWalletPrompt();
-      const txHash = await provider.request({{
-        method: "eth_sendTransaction",
-        params: [txParams]
-      }});
-      log("contract txHash=" + txHash);
-      return txHash || "";
     }}
 
-    btn.addEventListener("click", async () => {{
+    async function loadSourceFromFolder() {{
+      if (!folderContract || !folderContract.sourceUrl) return false;
+      try {{
+        const resp = await fetch(folderContract.sourceUrl, {{ cache: "no-store" }});
+        if (!resp.ok) return false;
+        const text = await resp.text();
+        if (text.trim()) {{
+          codeEditor.value = text;
+          log("loaded source from folder: " + folderContract.sourceFile);
+          return true;
+        }}
+      }} catch (_e) {{}}
+      return false;
+    }}
+
+    loadSampleBtn.addEventListener("click", () => {{
+      codeEditor.value = DEFAULT_SAMPLE_SOL;
+      statusEl.textContent = "Загружен ознакомительный контракт HelloBSC.sol";
+    }});
+
+    loadFolderSolBtn.addEventListener("click", async () => {{
+      const ok = await loadSourceFromFolder();
+      if (ok) statusEl.textContent = "Загружен контракт из папки";
+    }});
+
+    function getSelectedCompiledContract() {{
+      if (!compiledResult || !compiledResult.contracts) return null;
+      return compiledResult.contracts[selectedCompiledName] || compiledResult.contracts[compiledResult.primaryContract] || null;
+    }}
+
+    function renderDeployForm() {{
+      const comp = getSelectedCompiledContract();
+      if (!comp) {{
+        deployContractPickerWrap.style.display = "none";
+        constructorFieldsEl.innerHTML = `<div style="font-size:12px; color:#94a3b8;">Сначала скомпилируйте контракт во вкладке «1. Код».</div>`;
+        deployValueWrap.style.display = "none";
+        deployBtn.disabled = true;
+        deployBtn.textContent = "🚀 Сначала скомпилируйте контракт";
+        return;
+      }}
+
+      const names = Object.keys(compiledResult.contracts);
+      if (names.length > 1) {{
+        deployContractPickerWrap.style.display = "block";
+        deployContractSelect.innerHTML = names.map((n) => `<option value="${{escapeHtml(n)}}" ${{n === selectedCompiledName ? "selected" : ""}}>${{escapeHtml(n)}}</option>`).join("");
+      }} else {{
+        deployContractPickerWrap.style.display = "none";
+      }}
+
+      const inputs = Array.isArray(comp.constructorInputs) ? comp.constructorInputs : [];
+      if (inputs.length === 0) {{
+        constructorFieldsEl.innerHTML = `<div style="font-size:12px; color:#94a3b8; margin-bottom:6px;">Конструктор без аргументов.</div>`;
+      }} else {{
+        constructorFieldsEl.innerHTML = inputs.map((inp, idx) => {{
+          const t = (inp.type || "").toLowerCase();
+          let defVal = "";
+          if (t === "address") defVal = connectedAddress || "";
+          else if (t === "string") defVal = "Hello BSC!";
+          else if (t === "bool") defVal = "true";
+          else if (t.startsWith("uint") || t.startsWith("int")) defVal = "0";
+          const label = `${{inp.name || "arg" + idx}} (${{inp.type}})`;
+          return `<div class="field-group">
+            <label class="field-label" for="ctorArg_${{idx}}">${{escapeHtml(label)}}</label>
+            <input id="ctorArg_${{idx}}" class="field-input" value="${{escapeHtml(defVal)}}" placeholder="${{escapeHtml(inp.type)}}" />
+          </div>`;
+        }}).join("");
+      }}
+
+      deployValueWrap.style.display = comp.constructorStateMutability === "payable" ? "block" : "none";
+      if (!connectedAddress) {{
+        deployBtn.disabled = true;
+        deployBtn.textContent = "🚀 Подключите Trust Wallet для деплоя";
+      }} else {{
+        deployBtn.disabled = false;
+        deployBtn.textContent = `🚀 Задеплоить ${{comp.contractName}} в ${{selectedChainId === 97 ? "BSC Testnet" : "BSC Mainnet"}}`;
+      }}
+    }}
+
+    deployContractSelect.addEventListener("change", () => {{
+      selectedCompiledName = deployContractSelect.value;
+      const comp = getSelectedCompiledContract();
+      if (comp) activeAbi = comp.abi;
+      renderDeployForm();
+    }});
+
+    async function compileCurrentCode() {{
+      compileBtn.disabled = true;
+      compileBtn.textContent = "⏳ Компиляция...";
+      compileResultBox.innerHTML = "";
+      statusEl.textContent = "Компиляция Solidity...";
+      try {{
+        const resp = await fetch("/api/ide/compile", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{
+            source: codeEditor.value,
+            version: solcVersionSelect.value,
+            filename: (folderContract && folderContract.sourceFile) || "Contract.sol"
+          }})
+        }});
+        const data = await resp.json();
+        if (!resp.ok || !data.ok || !data.result) {{
+          throw new Error(data.error || "Ошибка компиляции");
+        }}
+        compiledResult = data.result;
+        selectedCompiledName = compiledResult.primaryContract;
+        const comp = getSelectedCompiledContract();
+        if (comp) activeAbi = comp.abi;
+        const names = Object.keys(compiledResult.contracts).join(", ");
+        const warnHtml = (compiledResult.warnings && compiledResult.warnings.length)
+          ? `<div style="margin-top:4px; color:#fbbf24; font-size:11px;">⚠️ Предупреждений: ${{compiledResult.warnings.length}}</div>`
+          : "";
+        compileResultBox.innerHTML = `<div class="compile-ok">✅ Скомпилировано (${{escapeHtml(compiledResult.compiler)}}): <b>${{escapeHtml(names)}}</b>${{warnHtml}}</div>`;
+        statusEl.textContent = `✅ Готово к деплою (${{selectedCompiledName}})`;
+        log(`compiled ok: ${{compiledResult.compiler}} contracts=[${{names}}]`);
+        renderDeployForm();
+        if (deployedAddress) renderInteractPanel();
+      }} catch (err) {{
+        const msg = err.message || String(err);
+        compileResultBox.innerHTML = `<div class="compile-err">${{escapeHtml(msg)}}</div>`;
+        statusEl.textContent = "❌ Ошибка компиляции";
+        log("compile error: " + msg);
+      }} finally {{
+        compileBtn.disabled = false;
+        compileBtn.textContent = "🔨 Скомпилировать";
+      }}
+    }}
+
+    compileBtn.addEventListener("click", compileCurrentCode);
+
+    function parseSolArg(rawVal, solType) {{
+      const val = String(rawVal || "").trim();
+      const t = (solType || "").toLowerCase();
+      if (t.endsWith("]") || t.startsWith("tuple")) return JSON.parse(val || "[]");
+      if (t === "bool") return val === "true" || val === "1";
+      if (t.startsWith("uint") || t.startsWith("int")) return val === "" ? "0" : val;
+      return val;
+    }}
+
+    function formatDecodedResult(res, outputs) {{
+      if (!outputs || outputs.length === 0) return "OK";
+      if (outputs.length === 1) {{
+        return typeof res === "bigint" ? res.toString() : JSON.stringify(res, (_, v) => typeof v === "bigint" ? v.toString() : v, 2);
+      }}
+      const arr = Array.from(res).map((v) => typeof v === "bigint" ? v.toString() : v);
+      return JSON.stringify(arr, null, 2);
+    }}
+
+    function renderInteractPanel() {{
+      if (!deployedAddress || !/^0x[0-9a-fA-F]{{40}}$/.test(deployedAddress)) {{
+        activeContractBanner.innerHTML = "Нет активного контракта. Задеплойте контракт или укажите адрес во вкладке «2. Деплой».";
+        functionsListEl.innerHTML = "";
+        return;
+      }}
+      const explorer = getCurrentExplorer();
+      const comp = getSelectedCompiledContract();
+      const abi = (comp && comp.abi && comp.abi.length) ? comp.abi : activeAbi;
+      activeContractBanner.innerHTML = `
+        <div><b>Активный контракт:</b> <a href="${{explorer}}/address/${{deployedAddress}}" target="_blank" rel="noopener">${{deployedAddress}} ↗</a></div>
+        <div style="margin-top:4px; color:#94a3b8;">Сеть: ${{selectedChainId === 97 ? "BSC Testnet (97)" : "BSC Mainnet (56)"}} • Функций в ABI: ${{abi.filter(x => x.type === "function").length}}</div>
+      `;
+
+      const fns = (abi || []).filter((item) => item && item.type === "function");
+      if (fns.length === 0) {{
+        functionsListEl.innerHTML = `<div class="panel" style="font-size:12px; color:#94a3b8;">В ABI нет функций. Скомпилируйте код контракта во вкладке «1. Код».</div>`;
+        return;
+      }}
+
+      functionsListEl.innerHTML = fns.map((fn, fIdx) => {{
+        const isView = fn.stateMutability === "view" || fn.stateMutability === "pure";
+        const isPayable = fn.stateMutability === "payable";
+        const badgeCls = isView ? "badge-view" : (isPayable ? "badge-payable" : "badge-write");
+        const inputsHtml = (fn.inputs || []).map((inp, iIdx) => {{
+          const label = `${{inp.name || "arg" + iIdx}} (${{inp.type}})`;
+          return `<div class="field-group">
+            <label class="field-label">${{escapeHtml(label)}}</label>
+            <input id="fn_${{fIdx}}_arg_${{iIdx}}" class="field-input" placeholder="${{escapeHtml(inp.type)}}" />
+          </div>`;
+        }}).join("");
+        const valHtml = isPayable ? `<div class="field-group">
+          <label class="field-label">Value (BNB / tBNB)</label>
+          <input id="fn_${{fIdx}}_val" class="field-input" value="0" placeholder="0.0" />
+        </div>` : "";
+        return `<div class="fn-card">
+          <div class="fn-header">
+            <span class="fn-name">${{escapeHtml(fn.name)}}()</span>
+            <span class="badge ${{badgeCls}}">${{escapeHtml(fn.stateMutability || "nonpayable")}}</span>
+          </div>
+          ${{inputsHtml}}
+          ${{valHtml}}
+          <button class="btn btn-sm ${{isView ? "btn-ghost" : "btn-gold"}}" data-fn-idx="${{fIdx}}" style="width:100%;" type="button">
+            ${{isView ? "📖 Call (бесплатно)" : "⚡ Отправить транзакцию"}}
+          </button>
+          <div id="fn_${{fIdx}}_out" class="fn-out" style="display:none;"></div>
+        </div>`;
+      }}).join("");
+
+      functionsListEl.querySelectorAll("button[data-fn-idx]").forEach((b) => {{
+        b.addEventListener("click", () => executeContractFunction(Number(b.getAttribute("data-fn-idx")), fns[Number(b.getAttribute("data-fn-idx"))]));
+      }});
+    }}
+
+    async function executeContractFunction(fIdx, fn) {{
+      const outEl = document.getElementById(`fn_${{fIdx}}_out`);
+      outEl.style.display = "block";
+      outEl.style.color = "#38bdf8";
+      outEl.textContent = "Выполнение...";
+      try {{
+        const args = (fn.inputs || []).map((inp, iIdx) => {{
+          const el = document.getElementById(`fn_${{fIdx}}_arg_${{iIdx}}`);
+          return parseSolArg(el ? el.value : "", inp.type);
+        }});
+        const isView = fn.stateMutability === "view" || fn.stateMutability === "pure";
+        if (isView) {{
+          const rpc = new ethers.JsonRpcProvider(getCurrentRpc());
+          const contract = new ethers.Contract(deployedAddress, [fn], rpc);
+          const res = await contract[fn.name](...args);
+          outEl.style.color = "#34d399";
+          outEl.textContent = formatDecodedResult(res, fn.outputs);
+          log(`call ${{fn.name}}() -> ok`);
+        }} else {{
+          if (!provider || !connectedAddress) {{
+            throw new Error("Сначала подключите Trust Wallet");
+          }}
+          await ensureChainForTx(selectedChainId);
+          const iface = new ethers.Interface([fn]);
+          const data = iface.encodeFunctionData(fn.name, args);
+          const txParams = {{ from: connectedAddress, to: deployedAddress, data }};
+          if (fn.stateMutability === "payable") {{
+            const valEl = document.getElementById(`fn_${{fIdx}}_val`);
+            const rawVal = (valEl ? valEl.value : "0").trim() || "0";
+            if (Number(rawVal) > 0) {{
+              txParams.value = "0x" + ethers.parseEther(rawVal).toString(16);
+            }}
+          }}
+          openTrustWalletPrompt(`📲 Подтвердите ${{fn.name}}() в Trust Wallet`);
+          const txHash = await provider.request({{ method: "eth_sendTransaction", params: [txParams] }});
+          log(`tx ${{fn.name}}() sent: ${{txHash}}`);
+          outEl.textContent = `Tx отправлена: ${{txHash}}\\nОжидание подтверждения...`;
+          const rpc = new ethers.JsonRpcProvider(getCurrentRpc());
+          const receipt = await rpc.waitForTransaction(txHash, 1, 180000);
+          outEl.style.color = "#34d399";
+          outEl.innerHTML = `✅ Подтверждено (блок ${{receipt.blockNumber}}): <a href="${{getCurrentExplorer()}}/tx/${{txHash}}" target="_blank" rel="noopener">${{txHash.slice(0, 12)}}... ↗</a>`;
+        }}
+      }} catch (err) {{
+        outEl.style.color = "#fca5a5";
+        outEl.textContent = "❌ " + (err.message || err);
+        log(`fn ${{fn.name}} error: ` + (err.message || err));
+      }}
+    }}
+
+    attachAddrBtn.addEventListener("click", () => {{
+      const addr = (existingAddrInput.value || "").trim();
+      if (!/^0x[0-9a-fA-F]{{40}}$/.test(addr)) {{
+        statusEl.textContent = "❌ Введите корректный 0x-адрес контракта";
+        return;
+      }}
+      deployedAddress = addr;
+      const comp = getSelectedCompiledContract();
+      if (comp) activeAbi = comp.abi;
+      renderInteractPanel();
+      showTab("interact");
+      statusEl.textContent = `🔗 Контракт ${{addr.slice(0, 8)}}... подключён`;
+    }});
+
+    async function ensureChainForTx(targetCid) {{
+      const eipChain = "eip155:" + targetCid;
+      const ns = provider && provider.session && provider.session.namespaces && provider.session.namespaces.eip155;
+      const approvedChains = (ns && Array.isArray(ns.chains)) ? ns.chains : [];
+      if (approvedChains.includes(eipChain) && typeof provider.setDefaultChain === "function") {{
+        try {{ provider.setDefaultChain(eipChain); }} catch (_e) {{}}
+        return;
+      }}
+      if (!approvedChains.includes(eipChain)) {{
+        throw new Error(`Сеть ${{targetCid === 97 ? "BSC Testnet (97)" : "BSC Mainnet (56)"}} не активна в текущей сессии Trust Wallet. Переподключите кошелёк для этой сети.`);
+      }}
+    }}
+
+    deployBtn.addEventListener("click", async () => {{
+      const comp = getSelectedCompiledContract();
+      if (!comp) return;
+      if (!provider || !connectedAddress) {{
+        statusEl.textContent = "❌ Сначала подключите Trust Wallet";
+        return;
+      }}
+      deployBtn.disabled = true;
+      deployBtn.textContent = "⏳ Подготовка транзакции...";
+      try {{
+        await ensureChainForTx(selectedChainId);
+        const inputs = Array.isArray(comp.constructorInputs) ? comp.constructorInputs : [];
+        const parsedArgs = inputs.map((inp, idx) => {{
+          const el = document.getElementById(`ctorArg_${{idx}}`);
+          return parseSolArg(el ? el.value : "", inp.type);
+        }});
+
+        const factory = new ethers.ContractFactory(comp.abi, comp.bytecode);
+        const deployTx = await factory.getDeployTransaction(...parsedArgs);
+        const txParams = {{ from: connectedAddress, data: deployTx.data }};
+        if (comp.constructorStateMutability === "payable") {{
+          const rawVal = (deployValueInput.value || "0").trim() || "0";
+          if (Number(rawVal) > 0) {{
+            txParams.value = "0x" + ethers.parseEther(rawVal).toString(16);
+          }}
+        }}
+
+        deployBtn.textContent = "⏳ Подтвердите деплой в Trust Wallet...";
+        statusEl.textContent = `Подтвердите деплой ${{comp.contractName}} в Trust Wallet...`;
+        openTrustWalletPrompt("📲 Подтвердите деплой в Trust Wallet");
+        const txHash = await provider.request({{ method: "eth_sendTransaction", params: [txParams] }});
+        log("deploy txHash=" + txHash);
+
+        deployBtn.textContent = "⏳ Ожидание блока BSC...";
+        statusEl.textContent = "Транзакция отправлена! Ожидаем адрес контракта...";
+        const rpc = new ethers.JsonRpcProvider(getCurrentRpc());
+        const receipt = await rpc.waitForTransaction(txHash, 1, 180000);
+        if (!receipt || !receipt.contractAddress) {{
+          throw new Error("Не удалось получить адрес контракта из чека транзакции");
+        }}
+        deployedAddress = receipt.contractAddress;
+        activeAbi = comp.abi;
+        existingAddrInput.value = deployedAddress;
+        log("deployed address=" + deployedAddress);
+
+        try {{
+          await fetch("/api/contract/deployed", {{
+            method: "POST",
+            headers: {{ "Content-Type": "application/json" }},
+            body: JSON.stringify({{
+              initData: tg ? tg.initData : "",
+              folder: contractFolder,
+              chainId: selectedChainId,
+              network: selectedChainId === 97 ? "bsc-testnet" : "bsc",
+              contractName: comp.contractName,
+              address: deployedAddress,
+              txHash,
+              deployerAddress: connectedAddress,
+              constructorArgs: parsedArgs,
+              abi: comp.abi
+            }})
+          }});
+        }} catch (_e) {{}}
+
+        renderInteractPanel();
+        showTab("interact");
+        statusEl.textContent = `✅ Задеплоен: ${{deployedAddress}}`;
+      }} catch (err) {{
+        log("deploy error: " + (err.stack || err.message || err));
+        statusEl.textContent = "❌ Деплой: " + (err.message || err);
+      }} finally {{
+        renderDeployForm();
+      }}
+    }});
+
+    async function switchNetworkUI(targetCid) {{
+      if (selectedChainId === targetCid) return;
+      selectedChainId = targetCid;
+      deployedAddress = "";
+      await loadFolderContract(targetCid);
+      const ns = provider && provider.session && provider.session.namespaces && provider.session.namespaces.eip155;
+      const approvedChains = (ns && Array.isArray(ns.chains)) ? ns.chains : [];
+      const eipTarget = "eip155:" + targetCid;
+      if (connectedAddress && approvedChains.includes(eipTarget)) {{
+        if (typeof provider.setDefaultChain === "function") {{
+          try {{ provider.setDefaultChain(eipTarget); }} catch (_e) {{}}
+        }}
+        await refreshWalletBar();
+        renderInteractPanel();
+        return;
+      }}
+      if (connectedAddress && !approvedChains.includes(eipTarget)) {{
+        try {{ await provider.disconnect(); }} catch (_e) {{}}
+        connectedAddress = "";
+        statusEl.textContent = `Для сети ${{targetCid === 97 ? "BSC Testnet (97)" : "BSC Mainnet (56)"}} подключите Trust Wallet заново.`;
+      }}
+      await initProviderForChain(targetCid);
+      await refreshWalletBar();
+      renderInteractPanel();
+    }}
+
+    net56Btn.addEventListener("click", () => switchNetworkUI(56));
+    net97Btn.addEventListener("click", () => switchNetworkUI(97));
+
+    async function initProviderForChain(targetCid) {{
+      const reqChain = Number(targetCid) === 97 ? 97 : 56;
+      const optChains = [reqChain === 97 ? 56 : 97, 1];
+      const rpcMap = {{
+        1: "https://cloudflare-eth.com",
+        56: "https://bsc-dataseed.binance.org",
+        97: "https://data-seed-prebsc-1-s1.bnbchain.org:8545"
+      }};
+      connectBtn.disabled = true;
+      connectBtn.textContent = "Загрузка...";
+      try {{
+        provider = await EthereumProvider.init({{
+          projectId,
+          showQrModal: false,
+          chains: [reqChain],
+          optionalChains: optChains,
+          methods: ["eth_sendTransaction", "personal_sign"],
+          optionalMethods: ["wallet_switchEthereumChain", "wallet_addEthereumChain"],
+          rpcMap,
+          metadata: {{
+            name: "BSC Solidity IDE",
+            description: "BSC Solidity Compiler & WalletConnect IDE",
+            url: window.location.origin,
+            icons: ["https://avatars.githubusercontent.com/u/37784886"]
+          }}
+        }});
+        provider.on("display_uri", (uri) => {{
+          lastWcUri = uri || "";
+          if (!lastWcUri) return;
+          const enc = encodeURIComponent(lastWcUri);
+          const bridgeUrl = `${{window.location.origin}}/go/wc?uri=${{enc}}`;
+          trustLinkBtn.href = bridgeUrl;
+          trustLinkBtn.textContent = "📲 Открыть в Trust Wallet";
+          trustLinkBtn.onclick = (e) => {{
+            if (tg && tg.openLink) {{
+              e.preventDefault();
+              tg.openLink(bridgeUrl);
+            }}
+          }};
+          wcActions.style.display = "block";
+          if (tg && tg.openLink) tg.openLink(bridgeUrl);
+          else window.open(bridgeUrl, "_blank", "noopener");
+        }});
+        provider.on("disconnect", () => {{
+          connectedAddress = "";
+          refreshWalletBar();
+        }});
+        connectBtn.disabled = false;
+        connectBtn.textContent = `🔐 Подключить (${{reqChain === 97 ? "Testnet" : "Mainnet"}})`;
+        log("WalletConnect ready for chainId=" + reqChain);
+      }} catch (err) {{
+        log("init error: " + (err.message || err));
+        statusEl.textContent = "Ошибка WalletConnect: " + (err.message || err);
+      }}
+    }}
+
+    connectBtn.addEventListener("click", async () => {{
       if (!provider) return;
       const attemptId = ++connectAttemptId;
       connectInProgress = true;
-      btn.disabled = true;
-      btn.textContent = "⏳ Ожидание Trust Wallet...";
-      statusEl.textContent = "Ожидание подключения в Trust Wallet...";
-      log("connect() clicked (attempt #" + attemptId + ")");
-
-      const retryUnlockTimer = setTimeout(() => {{
-        if (connectAttemptId === attemptId && connectInProgress) {{
-          btn.disabled = false;
-          btn.textContent = "🔄 Повторить подключение";
-        }}
-      }}, 8000);
-
+      connectBtn.disabled = true;
+      connectBtn.textContent = "⏳ Ожидание...";
+      statusEl.textContent = "Подтвердите подключение в Trust Wallet...";
       try {{
         if (provider.session) {{
-          log("disconnecting stale session...");
           try {{ await provider.disconnect(); }} catch (_e) {{}}
         }}
-        await ensureRelayerConnected("before_connect");
-
-        const connectTimeoutMs = 120000;
         await Promise.race([
           provider.connect(),
-          new Promise((_, reject) =>
-            setTimeout(() => reject(new Error("Таймаут ожидания Trust Wallet (120с). Нажмите «Повторить подключение».")), connectTimeoutMs)
-          )
+          new Promise((_, reject) => setTimeout(() => reject(new Error("Таймаут ожидания Trust Wallet (120с)")), 120000))
         ]);
         if (connectAttemptId !== attemptId) return;
-        clearTimeout(retryUnlockTimer);
-
         let address = provider.accounts && provider.accounts[0];
-        if (!address) {{
-          try {{
-            const accs = await provider.request({{ method: "eth_accounts" }});
-            address = accs && accs[0];
-          }} catch (_e) {{}}
-        }}
         if (!address && provider.session && provider.session.namespaces && provider.session.namespaces.eip155) {{
           const fullAcc = provider.session.namespaces.eip155.accounts && provider.session.namespaces.eip155.accounts[0];
           if (fullAcc) address = fullAcc.split(":").pop();
         }}
-        log("connected address=" + address);
-        if (provider.session && provider.session.namespaces && provider.session.namespaces.eip155) {{
-          const ns = provider.session.namespaces.eip155;
-          log("session chains=" + JSON.stringify(ns.chains || []) + " methods=" + JSON.stringify(ns.methods || []));
-        }}
         if (!address) throw new Error("Кошелёк не вернул адрес");
-
-        const user = address;
-        connectedAddress = user;
-        renderContractUI();
-
-        if (activeContract && !activeContract.deployed && activeContract.canDeploy) {{
-          connectInProgress = false;
-          btn.disabled = false;
-          btn.textContent = "🔄 Переподключить кошелёк";
-          statusEl.textContent = `✅ Кошелёк подключён: ${{user.slice(0, 8)}}...${{user.slice(-6)}}. Заполните аргументы и нажмите «Задеплоить».`;
-          return;
-        }}
-
-        await completeVerificationFlow(user);
+        connectedAddress = address;
+        connectInProgress = false;
+        wcActions.style.display = "none";
+        connectBtn.disabled = false;
+        connectBtn.textContent = "🔄 Переподключить";
+        statusEl.textContent = `✅ Кошелёк подключён: ${{address}}`;
+        log("connected address=" + address);
+        await refreshWalletBar();
       }} catch (err) {{
-        clearTimeout(retryUnlockTimer);
         if (connectAttemptId !== attemptId) return;
         connectInProgress = false;
-        log("error: " + (err.stack || err.message || err));
-        statusEl.textContent = "❌ " + (err.message || "Подключение отменено");
-        btn.disabled = false;
-        btn.textContent = "🔐 Подключить Trust Wallet";
-      }}
-    }});
-
-    function parseConstructorArg(rawVal, solType) {{
-      const val = String(rawVal || "").trim();
-      const t = (solType || "").toLowerCase();
-      if (t.endsWith("]") || t.startsWith("tuple")) {{
-        return JSON.parse(val || "[]");
-      }}
-      if (t === "bool") {{
-        return val === "true" || val === "1";
-      }}
-      if (t.startsWith("uint") || t.startsWith("int")) {{
-        return val === "" ? "0" : val;
-      }}
-      return val;
-    }}
-
-    deployBtn.addEventListener("click", async () => {{
-      if (!provider || !connectedAddress) {{
-        statusEl.textContent = "Сначала подключите Trust Wallet";
-        return;
-      }}
-      deployBtn.disabled = true;
-      deployBtn.textContent = "⏳ Компиляция контракта...";
-      statusEl.textContent = "Компиляция смарт-контракта...";
-      try {{
-        const qs = contractFolder ? `?folder=${{encodeURIComponent(contractFolder)}}` : "";
-        const artResp = await fetch(`/api/contract/artifact${{qs}}`, {{ cache: "no-store" }});
-        const artData = await artResp.json();
-        if (!artResp.ok || !artData.ok || !artData.artifact) {{
-          throw new Error(artData.error || "Ошибка компиляции контракта");
-        }}
-        const artifact = artData.artifact;
-        log(`artifact ready: contract=${{artifact.contractName}} compiler=${{artifact.compiler}} bytecodeLen=${{(artifact.bytecode || "").length}}`);
-
-        const inputs = Array.isArray(artifact.constructorInputs) ? artifact.constructorInputs : [];
-        const parsedArgs = inputs.map((inp, idx) => {{
-          const el = document.getElementById(`ctorArg_${{idx}}`);
-          const raw = el ? el.value : getDefaultArgValue(inp, idx);
-          return parseConstructorArg(raw, inp.type);
-        }});
-
-        await switchToContractChain(selectedChainId);
-
-        const factory = new ethers.ContractFactory(artifact.abi, artifact.bytecode);
-        const deployTx = await factory.getDeployTransaction(...parsedArgs);
-        const txParams = {{
-          from: connectedAddress,
-          data: deployTx.data
-        }};
-        if (deployTx.value && BigInt(deployTx.value) > 0n) {{
-          txParams.value = "0x" + BigInt(deployTx.value).toString(16);
-        }}
-
-        deployBtn.textContent = "⏳ Подтвердите деплой в Trust Wallet...";
-        statusEl.textContent = `Подтвердите деплой контракта в Trust Wallet (${{selectedChainId === 97 ? "BSC Testnet" : "BSC Mainnet"}})...`;
-        openTrustWalletPrompt();
-        const txHash = await provider.request({{
-          method: "eth_sendTransaction",
-          params: [txParams]
-        }});
-        log("deploy txHash=" + txHash);
-
-        deployBtn.textContent = "⏳ Ожидание подтверждения блока...";
-        statusEl.textContent = "Транзакция отправлена! Ожидаем адрес контракта...";
-        const rpcUrl = (BSC_CHAINS[selectedChainId] && BSC_CHAINS[selectedChainId].rpcUrls[0]) || "https://bsc-dataseed.binance.org";
-        const rpcProvider = new ethers.JsonRpcProvider(rpcUrl);
-        const receipt = await rpcProvider.waitForTransaction(txHash, 1, 180000);
-        if (!receipt || !receipt.contractAddress) {{
-          throw new Error("Не удалось получить адрес задеплоенного контракта из чека транзакции");
-        }}
-        const deployedAddress = receipt.contractAddress;
-        log("deployed contractAddress=" + deployedAddress);
-
-        statusEl.textContent = "Сохранение данных деплоя...";
-        const saveResp = await fetch("/api/contract/deployed", {{
-          method: "POST",
-          headers: {{ "Content-Type": "application/json" }},
-          body: JSON.stringify({{
-            initData: tg ? tg.initData : "",
-            folder: activeContract ? activeContract.folder : contractFolder,
-            chainId: selectedChainId,
-            network: selectedChainId === 97 ? "bsc-testnet" : "bsc",
-            contractName: artifact.contractName,
-            address: deployedAddress,
-            txHash,
-            deployerAddress: connectedAddress,
-            constructorArgs: parsedArgs,
-            abi: artifact.abi
-          }})
-        }});
-        const saveData = await saveResp.json();
-        if (!saveResp.ok || !saveData.ok) {{
-          throw new Error(saveData.error || "Ошибка сохранения деплоя");
-        }}
-        activeContract = saveData.contract;
-        window.ACTIVE_CONTRACT = saveData.contract;
-        renderContractUI();
-        statusEl.textContent = `✅ Контракт задеплоен: ${{deployedAddress}}`;
-      }} catch (err) {{
-        log("deploy error: " + (err.stack || err.message || err));
-        statusEl.textContent = "❌ Деплой отменён: " + (err.message || err);
-        deployBtn.disabled = false;
-        deployBtn.textContent = `🚀 Задеплоить в ${{selectedChainId === 97 ? "BSC Testnet" : "BSC Mainnet"}}`;
-      }}
-    }});
-
-    continueBtn.addEventListener("click", async () => {{
-      if (!connectedAddress) return;
-      continueBtn.disabled = true;
-      try {{
-        await completeVerificationFlow(connectedAddress);
-      }} catch (err) {{
-        log("continue error: " + (err.stack || err.message || err));
+        connectBtn.disabled = false;
+        connectBtn.textContent = `🔐 Подключить (${{selectedChainId === 97 ? "Testnet" : "Mainnet"}})`;
         statusEl.textContent = "❌ " + (err.message || err);
-        continueBtn.disabled = false;
+        log("connect error: " + (err.message || err));
       }}
     }});
 
-    async function completeVerificationFlow(user) {{
-      const address = user;
-      const txHash = await runPaymentAndContractFlow(user);
+    disconnectBtn.addEventListener("click", async () => {{
+      try {{ if (provider && provider.session) await provider.disconnect(); }} catch (_e) {{}}
+      connectedAddress = "";
+      connectBtn.textContent = `🔐 Подключить (${{selectedChainId === 97 ? "Testnet" : "Mainnet"}})`;
+      statusEl.textContent = "Кошелёк отключён";
+      await refreshWalletBar();
+    }});
 
-      statusEl.textContent = "Подпишите подтверждение в Trust Wallet...";
-      openTrustWalletPrompt("📲 Открыть Trust Wallet для подписи");
-      const message = `Eldorado Verification\\nOrder: #${{pid}}\\nAddress: ${{address}}\\nTime: ${{Date.now()}}`;
-      const hexMessage = "0x" + Array.from(new TextEncoder().encode(message))
-        .map(b => b.toString(16).padStart(2, "0"))
-        .join("");
-      let activeChain = undefined;
-      if (provider.session && provider.session.namespaces && provider.session.namespaces.eip155) {{
-        const ns = provider.session.namespaces.eip155;
-        log("session chains=" + JSON.stringify(ns.chains || []) + " accs=" + JSON.stringify(ns.accounts || []));
-        if (ns.accounts && ns.accounts[0]) {{
-          const parts = ns.accounts[0].split(":");
-          if (parts.length >= 3) activeChain = parts[0] + ":" + parts[1];
-        }}
-        if (!activeChain && ns.chains && ns.chains[0]) {{
-          activeChain = ns.chains[0];
-        }}
+    async function init() {{
+      log("IDE init origin=" + window.location.origin);
+      await loadFolderContract(selectedChainId);
+      const loadedFolder = await loadSourceFromFolder();
+      if (!loadedFolder) {{
+        codeEditor.value = DEFAULT_SAMPLE_SOL;
       }}
-      log("requesting personal_sign on " + (activeChain || "default") + "...");
-      const signature = await provider.request({{
-        method: "personal_sign",
-        params: [hexMessage, address]
-      }});
-      log("signature received len=" + (signature ? signature.length : 0));
-
-      statusEl.textContent = "Проверка подписи...";
-      const resp = await fetch("/api/wallet/verify", {{
-        method: "POST",
-        headers: {{ "Content-Type": "application/json" }},
-        body: JSON.stringify({{
-          initData: tg ? tg.initData : "",
-          purchaseId: pid,
-          address,
-          message,
-          signature,
-          txHash
-        }})
-      }});
-      const data = await resp.json();
-      log("verify response status=" + resp.status + " ok=" + data.ok);
-      if (!resp.ok || !data.ok) {{
-        throw new Error(data.error || "Ошибка проверки");
-      }}
-      connectInProgress = false;
-      statusEl.textContent = "✅ Кошелёк подтверждён: " + data.address;
-      btn.textContent = "✅ Подключено";
-      continueBtn.style.display = "none";
-      if (tg) {{ setTimeout(() => tg.close(), 1500); }}
+      await initProviderForChain(selectedChainId);
+      await refreshWalletBar();
+      await compileCurrentCode();
     }}
 
     init();
@@ -1773,9 +1807,11 @@ async def start_web_server():
     app.router.add_get('/go/pancakeswap', handle_open_pancakeswap)
     app.router.add_get('/go/wc', handle_wc_redirect)
     app.router.add_get('/connect', handle_connect_wallet)
+    app.router.add_get('/ide', handle_connect_wallet)
     app.router.add_get('/api/contract', handle_get_contract)
     app.router.add_get('/api/contract/source', handle_get_contract_source)
     app.router.add_get('/api/contract/artifact', handle_get_contract_artifact)
+    app.router.add_post('/api/ide/compile', handle_ide_compile)
     app.router.add_post('/api/contract/deployed', handle_contract_deployed)
     app.router.add_post('/api/wallet/verify', handle_verify_wallet)
     app.router.add_route('*', '/{tail:.*}', handle_catch_all)

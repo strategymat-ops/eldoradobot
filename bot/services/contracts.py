@@ -462,6 +462,112 @@ def _pick_solc_version(pragma: str) -> str:
     return "0.8.20"
 
 
+def _extract_constructor_state_mutability(abi: list | None) -> str:
+    if not isinstance(abi, list):
+        return "nonpayable"
+    for item in abi:
+        if isinstance(item, dict) and item.get("type") == "constructor":
+            return str(item.get("stateMutability") or "nonpayable")
+    return "nonpayable"
+
+
+def compile_solidity_source(
+    source_text: str,
+    solc_version: str | None = None,
+    filename: str = "Contract.sol",
+) -> dict:
+    """Compile arbitrary Solidity source in-memory for the Mini App IDE."""
+    code = (source_text or "").strip()
+    if not code:
+        raise ValueError("Solidity source code is empty")
+    if len(code.encode("utf-8")) > 200_000:
+        raise ValueError("Solidity source exceeds 200 KB limit")
+
+    try:
+        import solcx
+    except ImportError as exc:
+        raise RuntimeError("py-solc-x is not installed on the server") from exc
+
+    sol_info = _parse_solidity_info(code)
+    requested_ver = (solc_version or "").strip()
+    if requested_ver and requested_ver.lower() != "auto":
+        if not re.fullmatch(r"0\.\d+\.\d+", requested_ver):
+            raise ValueError(f"Invalid Solidity compiler version: {requested_ver}")
+        version = requested_ver
+    else:
+        version = _pick_solc_version(sol_info.get("pragma", ""))
+
+    installed = [str(v) for v in solcx.get_installed_solc_versions()]
+    if version not in installed:
+        logger.info("Installing solc %s for IDE compilation...", version)
+        solcx.install_solc(version)
+
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename or "Contract.sol")
+    if not safe_name.endswith(".sol"):
+        safe_name += ".sol"
+
+    standard_input = {
+        "language": "Solidity",
+        "sources": {
+            safe_name: {"content": code},
+        },
+        "settings": {
+            "optimizer": {"enabled": True, "runs": 200},
+            "evmVersion": "paris",
+            "outputSelection": {
+                "*": {
+                    "*": ["abi", "evm.bytecode.object"]
+                }
+            },
+        },
+    }
+
+    try:
+        compiled = solcx.compile_standard(
+            standard_input,
+            solc_version=version,
+            allow_paths=[str(get_contracts_root())],
+        )
+    except Exception as exc:
+        raise ValueError(str(exc)) from exc
+
+    warnings = [
+        err.get("formattedMessage") or err.get("message") or ""
+        for err in (compiled.get("errors") or [])
+        if err.get("severity") == "warning"
+    ]
+
+    contracts_out = (compiled.get("contracts") or {}).get(safe_name) or {}
+    result_contracts: dict[str, dict] = {}
+    for cname, cdata in contracts_out.items():
+        raw_bc = ((cdata.get("evm") or {}).get("bytecode") or {}).get("object") or ""
+        bc = _normalize_bytecode(raw_bc)
+        if not bc:
+            continue
+        abi = cdata.get("abi") or []
+        result_contracts[cname] = {
+            "contractName": cname,
+            "abi": abi,
+            "bytecode": bc,
+            "constructorInputs": _extract_constructor_inputs(abi),
+            "constructorStateMutability": _extract_constructor_state_mutability(abi),
+        }
+
+    if not result_contracts:
+        raise ValueError("Compilation produced no deployable contracts (empty bytecode)")
+
+    primary = sol_info.get("name")
+    if not primary or primary not in result_contracts:
+        primary = list(result_contracts.keys())[-1]
+
+    return {
+        "primaryContract": primary,
+        "contracts": result_contracts,
+        "compiler": f"solc-{version}",
+        "warnings": [w for w in warnings if w],
+    }
+
+
 def _extract_constructor_inputs(abi: list | None) -> list[dict]:
     if not isinstance(abi, list):
         return []
