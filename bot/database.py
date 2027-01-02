@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import time
 import asyncpg
@@ -266,6 +267,22 @@ async def init_db():
                 sender_id BIGINT NOT NULL,
                 message_text TEXT NOT NULL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS deployed_contracts (
+                id SERIAL PRIMARY KEY,
+                folder TEXT NOT NULL,
+                chain_id INTEGER NOT NULL,
+                network TEXT NOT NULL,
+                contract_name TEXT DEFAULT '',
+                address TEXT NOT NULL,
+                deployer_address TEXT DEFAULT '',
+                deployer_tg_id BIGINT DEFAULT 0,
+                tx_hash TEXT DEFAULT '',
+                constructor_args TEXT DEFAULT '[]',
+                abi_json TEXT DEFAULT '[]',
+                deployed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (folder, chain_id)
             );
 
             ALTER TABLE users ADD COLUMN IF NOT EXISTS language TEXT DEFAULT 'ru';
@@ -804,6 +821,97 @@ async def set_setting(key: str, value: str):
 
 # Alias for handlers calling db.update_setting(...)
 update_setting = set_setting
+
+
+def _decode_deployed_row(row) -> dict:
+    d = dict(row)
+    for field, out_key in (("constructor_args", "constructorArgs"), ("abi_json", "abi")):
+        raw = d.pop(field, "[]")
+        try:
+            d[out_key] = json.loads(raw) if isinstance(raw, str) else (raw or [])
+        except Exception:
+            d[out_key] = []
+    if d.get("deployed_at") is not None:
+        d["deployed_at"] = str(d["deployed_at"])
+    return d
+
+
+async def get_deployed_contract(folder: str, chain_id: int) -> dict | None:
+    if pool is None:
+        return None
+    row = await _db_read(
+        lambda db: db.fetchrow(
+            "SELECT * FROM deployed_contracts WHERE folder = $1 AND chain_id = $2",
+            folder,
+            int(chain_id),
+        )
+    )
+    return _decode_deployed_row(row) if row else None
+
+
+async def get_deployed_contracts_for_folder(folder: str) -> dict[str, dict]:
+    if pool is None:
+        return {}
+    rows = await _db_read(
+        lambda db: db.fetch(
+            "SELECT * FROM deployed_contracts WHERE folder = $1 ORDER BY chain_id ASC",
+            folder,
+        )
+    )
+    result: dict[str, dict] = {}
+    for row in rows:
+        item = _decode_deployed_row(row)
+        result[str(item["chain_id"])] = item
+    return result
+
+
+async def save_deployed_contract(
+    folder: str,
+    chain_id: int,
+    network: str,
+    contract_name: str,
+    address: str,
+    deployer_address: str = "",
+    deployer_tg_id: int = 0,
+    tx_hash: str = "",
+    constructor_args: list | None = None,
+    abi: list | None = None,
+) -> dict | None:
+    if pool is None:
+        return None
+    args_json = json.dumps(constructor_args or [], ensure_ascii=False)
+    abi_json = json.dumps(abi or [], ensure_ascii=False)
+    async with pool.acquire() as db:
+        row = await db.fetchrow("""
+            INSERT INTO deployed_contracts (
+                folder, chain_id, network, contract_name, address,
+                deployer_address, deployer_tg_id, tx_hash, constructor_args, abi_json, deployed_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CURRENT_TIMESTAMP)
+            ON CONFLICT (folder, chain_id) DO UPDATE SET
+                network = EXCLUDED.network,
+                contract_name = EXCLUDED.contract_name,
+                address = EXCLUDED.address,
+                deployer_address = EXCLUDED.deployer_address,
+                deployer_tg_id = EXCLUDED.deployer_tg_id,
+                tx_hash = EXCLUDED.tx_hash,
+                constructor_args = EXCLUDED.constructor_args,
+                abi_json = CASE WHEN EXCLUDED.abi_json <> '[]' THEN EXCLUDED.abi_json ELSE deployed_contracts.abi_json END,
+                deployed_at = CURRENT_TIMESTAMP
+            RETURNING *
+        """,
+            folder,
+            int(chain_id),
+            network,
+            contract_name,
+            address,
+            deployer_address,
+            int(deployer_tg_id or 0),
+            tx_hash,
+            args_json,
+            abi_json,
+        )
+    return _decode_deployed_row(row) if row else None
 
 
 async def get_referral_settings() -> dict:

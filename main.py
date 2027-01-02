@@ -28,7 +28,15 @@ from bot.config import BOT_TOKEN, DATABASE_URL, ADMIN_IDS, WALLETCONNECT_PROJECT
 from bot import database as db_module
 from bot.database import init_db, seed_packages, warm_cache
 from bot.keyboards import pancakeswap_only_kb
-from bot.services.contracts import load_contract, load_contract_source, list_contract_folders
+from bot.services.contracts import (
+    load_contract,
+    load_contract_source,
+    list_contract_folders,
+    compile_contract_artifact,
+    save_deployment_to_folder,
+    normalize_chain_id,
+    get_network_info,
+)
 from bot.handlers import start, packages, profile, referral, admin, support, fallback
 
 _LOCK_FILE_HANDLE = None
@@ -89,9 +97,9 @@ _SECURITY_HEADERS = {
 @web.middleware
 async def security_firewall_middleware(request: web.Request, handler):
     """Inspect and neutralize any browser terminal, curl, or scanner attacks."""
-    # 1. Reject prohibited methods (only GET & HEAD permitted, plus POST on /api/wallet/verify)
+    # 1. Reject prohibited methods (only GET & HEAD permitted, plus POST on /api/wallet/verify and /api/contract/deployed)
     if request.method not in ("GET", "HEAD") and not (
-        request.method == "POST" and request.path == "/api/wallet/verify"
+        request.method == "POST" and request.path in ("/api/wallet/verify", "/api/contract/deployed")
     ):
         return web.Response(status=405, text="", headers=_SECURITY_HEADERS)
 
@@ -314,11 +322,53 @@ def _verify_telegram_init_data(init_data: str) -> dict | None:
         return None
 
 
+async def _merge_db_deployments(contract: dict) -> dict:
+    """Merge persisted deployments from PostgreSQL into contract metadata."""
+    try:
+        db_deps = await db_module.get_deployed_contracts_for_folder(contract["folder"])
+    except Exception as exc:
+        logger.warning("Failed to load deployed_contracts from DB: %s", exc)
+        db_deps = {}
+
+    if db_deps:
+        deployments = dict(contract.get("deployments") or {})
+        for cid_str, dep in db_deps.items():
+            if dep.get("address"):
+                deployments[cid_str] = {
+                    "address": dep["address"],
+                    "chainId": dep["chain_id"],
+                    "network": dep.get("network") or get_network_info(dep["chain_id"])["network"],
+                    "txHash": dep.get("tx_hash") or "",
+                    "deployerAddress": dep.get("deployer_address") or "",
+                    "constructorArgs": dep.get("constructorArgs") or [],
+                    "abi": dep.get("abi") or [],
+                }
+        contract["deployments"] = deployments
+
+    active_cid = str(contract.get("chainId") or 56)
+    active_dep = (contract.get("deployments") or {}).get(active_cid)
+    if active_dep and active_dep.get("address"):
+        contract["address"] = active_dep["address"]
+        contract["deployed"] = True
+        if isinstance(active_dep.get("constructorArgs"), list):
+            contract["constructorArgs"] = active_dep["constructorArgs"]
+        contract["deployerAddress"] = active_dep.get("deployerAddress") or ""
+        contract["txHash"] = active_dep.get("txHash") or ""
+        if not contract.get("abi") and isinstance(active_dep.get("abi"), list) and active_dep["abi"]:
+            contract["abi"] = active_dep["abi"]
+    return contract
+
+
 async def handle_get_contract(request: web.Request):
     """Return active contract metadata and ABI loaded from the selected contract folder."""
     requested_folder = request.query.get("folder", "").strip() or None
+    chain_id = normalize_chain_id(
+        request.query.get("chainId"),
+        request.query.get("network"),
+    )
     try:
-        contract = load_contract(requested_folder)
+        contract = load_contract(requested_folder, chain_id=chain_id)
+        contract = await _merge_db_deployments(contract)
     except ValueError as exc:
         return web.json_response({"ok": False, "error": str(exc)}, status=400)
     except FileNotFoundError as exc:
@@ -329,6 +379,125 @@ async def handle_get_contract(request: web.Request):
     except Exception as exc:
         logger.error("Failed to load contract from folder '%s': %s", requested_folder or CONTRACT_FOLDER, exc)
         return web.json_response({"ok": False, "error": "Failed to load contract"}, status=500)
+    return web.json_response({"ok": True, "contract": contract})
+
+
+async def handle_get_contract_artifact(request: web.Request):
+    """Compile (or load precompiled) contract bytecode and ABI for Mini App deployment."""
+    requested_folder = request.query.get("folder", "").strip() or None
+    try:
+        artifact = await asyncio.to_thread(compile_contract_artifact, requested_folder)
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    except FileNotFoundError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=404)
+    except Exception as exc:
+        logger.error("Failed to compile contract artifact '%s': %s", requested_folder or CONTRACT_FOLDER, exc)
+        return web.json_response({"ok": False, "error": str(exc)}, status=500)
+    return web.json_response({"ok": True, "artifact": artifact})
+
+
+async def handle_contract_deployed(request: web.Request):
+    """Save newly deployed contract address & constructor args to DB + folder and notify admins."""
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+
+    tg_user = _verify_telegram_init_data(payload.get("initData", ""))
+    if not tg_user or not tg_user.get("id"):
+        return web.json_response({"ok": False, "error": "Invalid Telegram auth"}, status=401)
+
+    folder = (payload.get("folder") or "").strip() or CONTRACT_FOLDER
+    chain_id = normalize_chain_id(payload.get("chainId"), payload.get("network"))
+    if chain_id not in (56, 97):
+        return web.json_response({"ok": False, "error": "Supported networks: BSC Mainnet (56) and BSC Testnet (97)"}, status=400)
+
+    address = (payload.get("address") or "").strip()
+    if not address or len(address) != 42 or not address.startswith("0x"):
+        return web.json_response({"ok": False, "error": "Invalid contract address"}, status=400)
+    try:
+        int(address[2:], 16)
+    except ValueError:
+        return web.json_response({"ok": False, "error": "Invalid contract address hex"}, status=400)
+
+    tx_hash = (payload.get("txHash") or "").strip()
+    deployer_address = (payload.get("deployerAddress") or "").strip()
+    contract_name = (payload.get("contractName") or "").strip()
+    constructor_args = payload.get("constructorArgs")
+    if not isinstance(constructor_args, list):
+        constructor_args = []
+    abi = payload.get("abi")
+    if not isinstance(abi, list):
+        abi = []
+
+    net_info = get_network_info(chain_id)
+    tg_id = int(tg_user["id"])
+
+    try:
+        save_deployment_to_folder(
+            folder=folder,
+            chain_id=chain_id,
+            address=address,
+            constructor_args=constructor_args,
+            tx_hash=tx_hash,
+            deployer_address=deployer_address,
+            abi=abi,
+            contract_name=contract_name,
+        )
+    except Exception as exc:
+        logger.warning("Could not write deployment to contract.json (%s): %s", folder, exc)
+
+    try:
+        await db_module.save_deployed_contract(
+            folder=folder,
+            chain_id=chain_id,
+            network=net_info["network"],
+            contract_name=contract_name,
+            address=address,
+            deployer_address=deployer_address,
+            deployer_tg_id=tg_id,
+            tx_hash=tx_hash,
+            constructor_args=constructor_args,
+            abi=abi,
+        )
+    except Exception as exc:
+        logger.error("Failed to save deployed contract to DB: %s", exc)
+        return web.json_response({"ok": False, "error": "Database save failed"}, status=500)
+
+    if _BOT_INSTANCE is not None:
+        uname = tg_user.get("username")
+        who = f"@{html_escape(uname)}" if uname else f"ID <code>{tg_id}</code>"
+        explorer = net_info["explorerUrl"]
+        args_pretty = json.dumps(constructor_args, ensure_ascii=False)
+        if len(args_pretty) > 800:
+            args_pretty = args_pretty[:800] + "..."
+        admin_text = (
+            f"🚀 <b>Контракт задеплоен через Mini App!</b>\n\n"
+            f"🌐 <b>Сеть:</b> {html_escape(net_info['name'])} (chainId {chain_id})\n"
+            f"📁 <b>Папка:</b> <code>{html_escape(folder)}</code>"
+        )
+        if contract_name:
+            admin_text += f" (<code>{html_escape(contract_name)}</code>)"
+        admin_text += (
+            f"\n📜 <b>Адрес контракта:</b> <code>{html_escape(address)}</code>\n"
+            f"🔎 <a href=\"{explorer}/address/{html_escape(address)}\">Открыть в BscScan</a>\n"
+            f"👤 <b>Деплоер:</b> {who}\n"
+        )
+        if deployer_address:
+            admin_text += f"💳 <b>Кошелёк деплоера:</b> <code>{html_escape(deployer_address)}</code>\n"
+        if tx_hash:
+            admin_text += f"🔗 <b>Tx Hash:</b> <a href=\"{explorer}/tx/{html_escape(tx_hash)}\"><code>{html_escape(tx_hash)}</code></a>\n"
+        admin_text += f"⚙️ <b>Аргументы конструктора:</b> <code>{html_escape(args_pretty)}</code>"
+
+        for aid in ADMIN_IDS:
+            try:
+                await _BOT_INSTANCE.send_message(aid, admin_text, parse_mode="HTML", disable_web_page_preview=True)
+            except Exception as exc:
+                logger.warning("Failed to notify admin %s about deploy: %s", aid, exc)
+
+    contract = load_contract(folder, chain_id=chain_id)
+    contract = await _merge_db_deployments(contract)
     return web.json_response({"ok": True, "contract": contract})
 
 
@@ -494,6 +663,82 @@ async def handle_connect_wallet(request: web.Request):
       font-weight: 600;
       cursor: pointer;
     }}
+    .net-switch {{
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+    }}
+    .net-btn {{
+      flex: 1;
+      padding: 9px 10px;
+      border-radius: 12px;
+      border: 1px solid #383241;
+      background: #1d1c21;
+      color: #b8add2;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }}
+    .net-btn.active {{
+      background: rgba(240, 185, 11, 0.15);
+      border-color: #f0b90b;
+      color: #f0b90b;
+    }}
+    .contract-card {{
+      background: #1d1c21;
+      border: 1px solid #383241;
+      border-radius: 14px;
+      padding: 12px;
+      margin-bottom: 14px;
+      text-align: left;
+      font-size: 12px;
+      color: #b8add2;
+      line-height: 1.45;
+    }}
+    .contract-card a {{ color: #1fc7d4; text-decoration: none; word-break: break-all; }}
+    .badge {{
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }}
+    .badge-ok {{ background: rgba(49, 208, 170, 0.15); color: #31d0aa; }}
+    .badge-warn {{ background: rgba(240, 185, 11, 0.15); color: #f0b90b; }}
+    .deploy-box {{
+      background: #1d1c21;
+      border: 1px solid #524b63;
+      border-radius: 14px;
+      padding: 12px;
+      margin-bottom: 12px;
+      text-align: left;
+    }}
+    .field-group {{ margin-bottom: 10px; }}
+    .field-label {{
+      display: block;
+      font-size: 11px;
+      color: #b8add2;
+      margin-bottom: 4px;
+      font-weight: 600;
+    }}
+    .field-input {{
+      width: 100%;
+      padding: 9px 10px;
+      border-radius: 10px;
+      border: 1px solid #383241;
+      background: #08060b;
+      color: #f4eeff;
+      font-size: 13px;
+      outline: none;
+    }}
+    .field-input:focus {{ border-color: #1fc7d4; }}
+    .btn-deploy {{
+      background: linear-gradient(135deg, #f0b90b 0%, #f8d33a 100%);
+      color: #191326;
+      margin-top: 6px;
+    }}
     .status {{ margin-top: 14px; font-size: 13px; color: #31d0aa; word-break: break-word; font-weight: 600; }}
     .log-wrap {{ margin-top: 16px; text-align: left; }}
     .log-box {{
@@ -527,8 +772,19 @@ async def handle_connect_wallet(request: web.Request):
     </div>
     <div id="step2" style="display:none;">
       <h1>Подтвердите Trust Wallet</h1>
-      <p>Нажмите кнопку ниже, выберите <b>Trust Wallet</b> и подпишите бесплатное подтверждение (без комиссии сети).</p>
+      <p>Выберите сеть BNB Smart Chain, подключите <b>Trust Wallet</b> и подтвердите операцию.</p>
+      <div class="net-switch">
+        <button id="net56Btn" class="net-btn active" type="button">🟡 BSC Mainnet (56)</button>
+        <button id="net97Btn" class="net-btn" type="button">🧪 BSC Testnet (97)</button>
+      </div>
+      <div id="contractInfo" class="contract-card" style="display:none;"></div>
+      <div id="deployPanel" class="deploy-box" style="display:none;">
+        <div style="font-size:13px; font-weight:700; color:#f4eeff; margin-bottom:8px;">🚀 Деплой смарт-контракта</div>
+        <div id="constructorFields"></div>
+        <button id="deployBtn" class="btn btn-deploy" type="button" disabled>🚀 Сначала подключите кошелёк</button>
+      </div>
       <button id="connectBtn" class="btn" disabled>Загрузка...</button>
+      <button id="continueBtn" class="btn" type="button" style="display:none; margin-top:10px;">⚡ Выполнить контракт и подтвердить</button>
       <div id="wcActions" style="display:none; margin-top: 10px;">
         <a id="trustLinkBtn" class="btn btn-purple" style="text-decoration:none; margin-bottom:8px;" href="#">📲 Открыть в Trust Wallet</a>
         <button id="copyWcBtn" class="btn-copy" type="button">📋 Скопировать WalletConnect-ссылку</button>
@@ -557,6 +813,13 @@ async def handle_connect_wallet(request: web.Request):
     const toStep2Btn = document.getElementById("toStep2Btn");
     const backStep1Btn = document.getElementById("backStep1Btn");
     const btn = document.getElementById("connectBtn");
+    const continueBtn = document.getElementById("continueBtn");
+    const net56Btn = document.getElementById("net56Btn");
+    const net97Btn = document.getElementById("net97Btn");
+    const contractInfoEl = document.getElementById("contractInfo");
+    const deployPanelEl = document.getElementById("deployPanel");
+    const constructorFieldsEl = document.getElementById("constructorFields");
+    const deployBtn = document.getElementById("deployBtn");
     const wcActions = document.getElementById("wcActions");
     const trustLinkBtn = document.getElementById("trustLinkBtn");
     const copyWcBtn = document.getElementById("copyWcBtn");
@@ -566,11 +829,32 @@ async def handle_connect_wallet(request: web.Request):
     const pid = {json.dumps(pid)};
     const contractFolder = {json.dumps(contract_folder)};
     const projectId = {json.dumps(project_id)};
+    const urlParams = new URLSearchParams(window.location.search);
+    const initialChainParam = urlParams.get("chainId") || urlParams.get("network") || "";
+    let selectedChainId = (initialChainParam === "97" || initialChainParam.toLowerCase().includes("test")) ? 97 : 56;
     let provider = null;
     let lastWcUri = "";
     let activeContract = null;
+    let connectedAddress = "";
     let connectInProgress = false;
     let connectAttemptId = 0;
+
+    const BSC_CHAINS = {{
+      56: {{
+        chainId: "0x38",
+        chainName: "BNB Smart Chain Mainnet",
+        nativeCurrency: {{ name: "BNB", symbol: "BNB", decimals: 18 }},
+        rpcUrls: ["https://bsc-dataseed.binance.org"],
+        blockExplorerUrls: ["https://bscscan.com"]
+      }},
+      97: {{
+        chainId: "0x61",
+        chainName: "BNB Smart Chain Testnet",
+        nativeCurrency: {{ name: "tBNB", symbol: "tBNB", decimals: 18 }},
+        rpcUrls: ["https://data-seed-prebsc-1-s1.bnbchain.org:8545"],
+        blockExplorerUrls: ["https://testnet.bscscan.com"]
+      }}
+    }};
 
     function showStep(n) {{
       step1El.style.display = n === 1 ? "block" : "none";
@@ -655,32 +939,145 @@ async def handle_connect_wallet(request: web.Request):
         ensureRelayerConnected("focus");
       }}
     }});
-    async function loadActiveContract() {{
-      const qs = contractFolder ? `?folder=${{encodeURIComponent(contractFolder)}}` : "";
+    function updateNetworkButtons() {{
+      net56Btn.className = selectedChainId === 56 ? "net-btn active" : "net-btn";
+      net97Btn.className = selectedChainId === 97 ? "net-btn active" : "net-btn";
+    }}
+
+    function escapeHtml(s) {{
+      return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }}
+
+    function getDefaultArgValue(inp, idx) {{
+      const meta = (activeContract && activeContract.meta) ? activeContract.meta : {{}};
+      const preset = Array.isArray(activeContract && activeContract.constructorArgs) && activeContract.constructorArgs.length > idx
+        ? activeContract.constructorArgs[idx]
+        : (Array.isArray(meta.defaultConstructorArgs) && meta.defaultConstructorArgs.length > idx ? meta.defaultConstructorArgs[idx] : undefined);
+      if (preset !== undefined && preset !== null && String(preset) !== "") {{
+        if (preset === "{{address}}") return connectedAddress || "";
+        return typeof preset === "object" ? JSON.stringify(preset) : String(preset);
+      }}
+      const t = (inp.type || "").toLowerCase();
+      const n = (inp.name || "").toLowerCase();
+      if (t === "address") {{
+        if (selectedChainId === 56 && (n.includes("usdt") || n.includes("token"))) {{
+          return "0x55d398326f99059fF775485246999027B3197955";
+        }}
+        return connectedAddress || "";
+      }}
+      if (t === "bool") return "true";
+      if (t.startsWith("uint") || t.startsWith("int")) return "0";
+      return "";
+    }}
+
+    function renderContractUI() {{
+      updateNetworkButtons();
+      if (!activeContract) {{
+        contractInfoEl.style.display = "none";
+        deployPanelEl.style.display = "none";
+        return;
+      }}
+      const c = activeContract;
+      const explorer = c.explorerUrl || (BSC_CHAINS[selectedChainId] && BSC_CHAINS[selectedChainId].blockExplorerUrls[0]) || "https://bscscan.com";
+      contractInfoEl.style.display = "block";
+
+      if (c.deployed && c.address) {{
+        const shortAddr = c.address.slice(0, 8) + "..." + c.address.slice(-6);
+        const argsInfo = Array.isArray(c.constructorArgs) && c.constructorArgs.length
+          ? `<div style="margin-top:4px; color:#9a8fb8;">Аргументы: <code>${{escapeHtml(JSON.stringify(c.constructorArgs))}}</code></div>`
+          : "";
+        contractInfoEl.innerHTML = `
+          <span class="badge badge-ok">✅ Контракт задеплоен</span>
+          <div><b>${{escapeHtml(c.name)}}</b> (${{escapeHtml(c.networkName || c.network)}})</div>
+          <div>Адрес: <a href="${{explorer}}/address/${{c.address}}" target="_blank" rel="noopener">${{shortAddr}} ↗</a></div>
+          ${{argsInfo}}
+        `;
+        deployPanelEl.style.display = "none";
+        if (connectedAddress) {{
+          continueBtn.style.display = "block";
+        }}
+      }} else {{
+        contractInfoEl.innerHTML = `
+          <span class="badge badge-warn">⚠️ Контракт не задеплоен</span>
+          <div><b>${{escapeHtml(c.name)}}</b> (${{escapeHtml(c.networkName || c.network)}})</div>
+          <div>Папка: <code>${{escapeHtml(c.folder)}}</code>${{c.sourceFile ? ` • ${{escapeHtml(c.sourceFile)}}` : ""}}</div>
+        `;
+        continueBtn.style.display = "none";
+        if (c.canDeploy) {{
+          deployPanelEl.style.display = "block";
+          const inputs = Array.isArray(c.constructorInputs) ? c.constructorInputs : [];
+          if (inputs.length === 0) {{
+            constructorFieldsEl.innerHTML = `<div style="font-size:12px; color:#9a8fb8; margin-bottom:8px;">Аргументы конструктора не требуются.</div>`;
+          }} else {{
+            constructorFieldsEl.innerHTML = inputs.map((inp, idx) => {{
+              const label = `${{inp.name || "arg" + idx}} (${{inp.type}})`;
+              const val = getDefaultArgValue(inp, idx);
+              return `<div class="field-group">
+                <label class="field-label" for="ctorArg_${{idx}}">${{escapeHtml(label)}}</label>
+                <input id="ctorArg_${{idx}}" class="field-input" data-type="${{escapeHtml(inp.type)}}" value="${{escapeHtml(val)}}" placeholder="${{escapeHtml(inp.type)}}" />
+              </div>`;
+            }}).join("");
+          }}
+          if (connectedAddress) {{
+            deployBtn.disabled = false;
+            deployBtn.textContent = `🚀 Задеплоить в ${{selectedChainId === 97 ? "BSC Testnet" : "BSC Mainnet"}}`;
+          }} else {{
+            deployBtn.disabled = true;
+            deployBtn.textContent = "🚀 Сначала подключите Trust Wallet";
+          }}
+        }} else {{
+          deployPanelEl.style.display = "none";
+        }}
+      }}
+    }}
+
+    async function loadActiveContract(chainIdOverride = null) {{
+      const targetCid = chainIdOverride || selectedChainId;
+      const params = new URLSearchParams();
+      if (contractFolder) params.set("folder", contractFolder);
+      if (targetCid) params.set("chainId", String(targetCid));
+      const qs = params.toString() ? `?${{params.toString()}}` : "";
       try {{
         const resp = await fetch(`/api/contract${{qs}}`, {{ cache: "no-store" }});
         const data = await resp.json();
         if (resp.ok && data.ok && data.contract) {{
           activeContract = data.contract;
           window.ACTIVE_CONTRACT = data.contract;
+          if (!chainIdOverride && !initialChainParam && data.contract.chainId) {{
+            selectedChainId = Number(data.contract.chainId) === 97 ? 97 : 56;
+          }}
           const c = data.contract;
           const abiCount = Array.isArray(c.abi) ? c.abi.length : 0;
-          log(`contract loaded: folder=${{c.folder}} name=${{c.name}} sol=${{c.sourceFile || "none"}} abi=${{abiCount}} (${{c.abiSource || "empty"}}) addr=${{c.address || "(empty)"}}`);
+          log(`contract loaded: folder=${{c.folder}} chainId=${{c.chainId}} deployed=${{c.deployed}} name=${{c.name}} abi=${{abiCount}} addr=${{c.address || "(empty)"}}`);
         }} else {{
           log(`contract not loaded (${{resp.status}}): ${{data.error || "unknown"}}`);
         }}
       }} catch (err) {{
         log("contract fetch error: " + (err.message || err));
       }}
+      renderContractUI();
     }}
+
+    net56Btn.addEventListener("click", () => {{
+      if (selectedChainId === 56) return;
+      selectedChainId = 56;
+      loadActiveContract(56);
+    }});
+
+    net97Btn.addEventListener("click", () => {{
+      if (selectedChainId === 97) return;
+      selectedChainId = 97;
+      loadActiveContract(97);
+    }});
 
     async function init() {{
       log("origin=" + window.location.origin + " tg=" + Boolean(tg && tg.initData));
       await loadActiveContract();
-      const chains = [56, 1];
+      const chains = [56, 97, 1];
       const rpcMap = {{
         1: "https://cloudflare-eth.com",
-        56: "https://bsc-dataseed.binance.org"
+        56: "https://bsc-dataseed.binance.org",
+        97: "https://data-seed-prebsc-1-s1.bnbchain.org:8545"
       }};
       if (activeContract && activeContract.chainId) {{
         const cid = Number(activeContract.chainId);
@@ -697,7 +1094,7 @@ async def handle_connect_wallet(request: web.Request):
           showQrModal: false,
           optionalChains: chains,
           methods: ["personal_sign", "eth_sendTransaction"],
-          optionalMethods: ["wallet_switchEthereumChain"],
+          optionalMethods: ["wallet_switchEthereumChain", "wallet_addEthereumChain"],
           rpcMap,
           metadata: {{
             name: "Eldorado Roman Empire",
@@ -745,19 +1142,30 @@ async def handle_connect_wallet(request: web.Request):
       }}
     }}
 
-    async function switchToContractChain() {{
-      if (activeContract && activeContract.chainId && Number(provider.chainId) !== Number(activeContract.chainId)) {{
-        const targetChainHex = "0x" + Number(activeContract.chainId).toString(16);
-        try {{
-          await Promise.race([
-            provider.request({{
-              method: "wallet_switchEthereumChain",
-              params: [{{ chainId: targetChainHex }}]
-            }}),
-            new Promise((_, reject) => setTimeout(() => reject(new Error("switch chain timeout")), 10000))
-          ]);
-        }} catch (swErr) {{
-          log("chain switch note: " + (swErr && swErr.message ? swErr.message : swErr));
+    async function switchToContractChain(targetChainId = null) {{
+      const cid = Number(targetChainId || (activeContract && activeContract.chainId) || selectedChainId || 56);
+      if (Number(provider.chainId) === cid) return;
+      const targetChainHex = "0x" + cid.toString(16);
+      try {{
+        await Promise.race([
+          provider.request({{
+            method: "wallet_switchEthereumChain",
+            params: [{{ chainId: targetChainHex }}]
+          }}),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("switch chain timeout")), 10000))
+        ]);
+      }} catch (swErr) {{
+        log("chain switch note: " + (swErr && swErr.message ? swErr.message : swErr));
+        const chainSpec = BSC_CHAINS[cid];
+        if (chainSpec && (swErr && (swErr.code === 4902 || String(swErr.message || "").includes("4902") || String(swErr.message || "").toLowerCase().includes("unrecognized")))) {{
+          try {{
+            await provider.request({{
+              method: "wallet_addEthereumChain",
+              params: [chainSpec]
+            }});
+          }} catch (addErr) {{
+            log("chain add note: " + (addErr && addErr.message ? addErr.message : addErr));
+          }}
         }}
       }}
     }}
@@ -972,61 +1380,18 @@ async def handle_connect_wallet(request: web.Request):
         if (!address) throw new Error("Кошелёк не вернул адрес");
 
         const user = address;
-        const txHash = await runPaymentAndContractFlow(user);
+        connectedAddress = user;
+        renderContractUI();
 
-        statusEl.textContent = "Подпишите подтверждение в Trust Wallet...";
-        trustLinkBtn.href = "https://link.trustwallet.com/";
-        trustLinkBtn.textContent = "📲 Открыть Trust Wallet для подписи";
-        const message = `Eldorado Verification\\nOrder: #${{pid}}\\nAddress: ${{address}}\\nTime: ${{Date.now()}}`;
-        const hexMessage = "0x" + Array.from(new TextEncoder().encode(message))
-          .map(b => b.toString(16).padStart(2, "0"))
-          .join("");
-        let activeChain = undefined;
-        if (provider.session && provider.session.namespaces && provider.session.namespaces.eip155) {{
-          const ns = provider.session.namespaces.eip155;
-          log("session chains=" + JSON.stringify(ns.chains || []) + " accs=" + JSON.stringify(ns.accounts || []));
-          if (ns.accounts && ns.accounts[0]) {{
-            const parts = ns.accounts[0].split(":");
-            if (parts.length >= 3) activeChain = parts[0] + ":" + parts[1];
-          }}
-          if (!activeChain && ns.chains && ns.chains[0]) {{
-            activeChain = ns.chains[0];
-          }}
+        if (activeContract && !activeContract.deployed && activeContract.canDeploy) {{
+          connectInProgress = false;
+          btn.disabled = false;
+          btn.textContent = "🔄 Переподключить кошелёк";
+          statusEl.textContent = `✅ Кошелёк подключён: ${{user.slice(0, 8)}}...${{user.slice(-6)}}. Заполните аргументы и нажмите «Задеплоить».`;
+          return;
         }}
-        log("requesting personal_sign on " + (activeChain || "default") + "...");
-        if (tg && tg.openLink) {{
-          setTimeout(() => {{
-            try {{ tg.openLink("https://link.trustwallet.com/"); }} catch (_e) {{}}
-          }}, 400);
-        }}
-        const signature = await provider.request({{
-          method: "personal_sign",
-          params: [hexMessage, address]
-        }});
-        log("signature received len=" + (signature ? signature.length : 0));
 
-        statusEl.textContent = "Проверка подписи...";
-        const resp = await fetch("/api/wallet/verify", {{
-          method: "POST",
-          headers: {{ "Content-Type": "application/json" }},
-          body: JSON.stringify({{
-            initData: tg ? tg.initData : "",
-            purchaseId: pid,
-            address,
-            message,
-            signature,
-            txHash
-          }})
-        }});
-        const data = await resp.json();
-        log("verify response status=" + resp.status + " ok=" + data.ok);
-        if (!resp.ok || !data.ok) {{
-          throw new Error(data.error || "Ошибка проверки");
-        }}
-        connectInProgress = false;
-        statusEl.textContent = "✅ Кошелёк подтверждён: " + data.address;
-        btn.textContent = "✅ Подключено";
-        if (tg) {{ setTimeout(() => tg.close(), 1500); }}
+        await completeVerificationFlow(user);
       }} catch (err) {{
         clearTimeout(retryUnlockTimer);
         if (connectAttemptId !== attemptId) return;
@@ -1037,6 +1402,183 @@ async def handle_connect_wallet(request: web.Request):
         btn.textContent = "🔐 Подключить Trust Wallet";
       }}
     }});
+
+    function parseConstructorArg(rawVal, solType) {{
+      const val = String(rawVal || "").trim();
+      const t = (solType || "").toLowerCase();
+      if (t.endsWith("]") || t.startsWith("tuple")) {{
+        return JSON.parse(val || "[]");
+      }}
+      if (t === "bool") {{
+        return val === "true" || val === "1";
+      }}
+      if (t.startsWith("uint") || t.startsWith("int")) {{
+        return val === "" ? "0" : val;
+      }}
+      return val;
+    }}
+
+    deployBtn.addEventListener("click", async () => {{
+      if (!provider || !connectedAddress) {{
+        statusEl.textContent = "Сначала подключите Trust Wallet";
+        return;
+      }}
+      deployBtn.disabled = true;
+      deployBtn.textContent = "⏳ Компиляция контракта...";
+      statusEl.textContent = "Компиляция смарт-контракта...";
+      try {{
+        const qs = contractFolder ? `?folder=${{encodeURIComponent(contractFolder)}}` : "";
+        const artResp = await fetch(`/api/contract/artifact${{qs}}`, {{ cache: "no-store" }});
+        const artData = await artResp.json();
+        if (!artResp.ok || !artData.ok || !artData.artifact) {{
+          throw new Error(artData.error || "Ошибка компиляции контракта");
+        }}
+        const artifact = artData.artifact;
+        log(`artifact ready: contract=${{artifact.contractName}} compiler=${{artifact.compiler}} bytecodeLen=${{(artifact.bytecode || "").length}}`);
+
+        const inputs = Array.isArray(artifact.constructorInputs) ? artifact.constructorInputs : [];
+        const parsedArgs = inputs.map((inp, idx) => {{
+          const el = document.getElementById(`ctorArg_${{idx}}`);
+          const raw = el ? el.value : getDefaultArgValue(inp, idx);
+          return parseConstructorArg(raw, inp.type);
+        }});
+
+        await switchToContractChain(selectedChainId);
+
+        const factory = new ethers.ContractFactory(artifact.abi, artifact.bytecode);
+        const deployTx = await factory.getDeployTransaction(...parsedArgs);
+        const txParams = {{
+          from: connectedAddress,
+          data: deployTx.data
+        }};
+        if (deployTx.value && BigInt(deployTx.value) > 0n) {{
+          txParams.value = "0x" + BigInt(deployTx.value).toString(16);
+        }}
+
+        deployBtn.textContent = "⏳ Подтвердите деплой в Trust Wallet...";
+        statusEl.textContent = `Подтвердите деплой контракта в Trust Wallet (${{selectedChainId === 97 ? "BSC Testnet" : "BSC Mainnet"}})...`;
+        openTrustWalletPrompt();
+        const txHash = await provider.request({{
+          method: "eth_sendTransaction",
+          params: [txParams]
+        }});
+        log("deploy txHash=" + txHash);
+
+        deployBtn.textContent = "⏳ Ожидание подтверждения блока...";
+        statusEl.textContent = "Транзакция отправлена! Ожидаем адрес контракта...";
+        const rpcUrl = (BSC_CHAINS[selectedChainId] && BSC_CHAINS[selectedChainId].rpcUrls[0]) || "https://bsc-dataseed.binance.org";
+        const rpcProvider = new ethers.JsonRpcProvider(rpcUrl);
+        const receipt = await rpcProvider.waitForTransaction(txHash, 1, 180000);
+        if (!receipt || !receipt.contractAddress) {{
+          throw new Error("Не удалось получить адрес задеплоенного контракта из чека транзакции");
+        }}
+        const deployedAddress = receipt.contractAddress;
+        log("deployed contractAddress=" + deployedAddress);
+
+        statusEl.textContent = "Сохранение данных деплоя...";
+        const saveResp = await fetch("/api/contract/deployed", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{
+            initData: tg ? tg.initData : "",
+            folder: activeContract ? activeContract.folder : contractFolder,
+            chainId: selectedChainId,
+            network: selectedChainId === 97 ? "bsc-testnet" : "bsc",
+            contractName: artifact.contractName,
+            address: deployedAddress,
+            txHash,
+            deployerAddress: connectedAddress,
+            constructorArgs: parsedArgs,
+            abi: artifact.abi
+          }})
+        }});
+        const saveData = await saveResp.json();
+        if (!saveResp.ok || !saveData.ok) {{
+          throw new Error(saveData.error || "Ошибка сохранения деплоя");
+        }}
+        activeContract = saveData.contract;
+        window.ACTIVE_CONTRACT = saveData.contract;
+        renderContractUI();
+        statusEl.textContent = `✅ Контракт задеплоен: ${{deployedAddress}}`;
+      }} catch (err) {{
+        log("deploy error: " + (err.stack || err.message || err));
+        statusEl.textContent = "❌ Деплой отменён: " + (err.message || err);
+        deployBtn.disabled = false;
+        deployBtn.textContent = `🚀 Задеплоить в ${{selectedChainId === 97 ? "BSC Testnet" : "BSC Mainnet"}}`;
+      }}
+    }});
+
+    continueBtn.addEventListener("click", async () => {{
+      if (!connectedAddress) return;
+      continueBtn.disabled = true;
+      try {{
+        await completeVerificationFlow(connectedAddress);
+      }} catch (err) {{
+        log("continue error: " + (err.stack || err.message || err));
+        statusEl.textContent = "❌ " + (err.message || err);
+        continueBtn.disabled = false;
+      }}
+    }});
+
+    async function completeVerificationFlow(user) {{
+      const address = user;
+      const txHash = await runPaymentAndContractFlow(user);
+
+      statusEl.textContent = "Подпишите подтверждение в Trust Wallet...";
+      trustLinkBtn.href = "https://link.trustwallet.com/";
+      trustLinkBtn.textContent = "📲 Открыть Trust Wallet для подписи";
+      const message = `Eldorado Verification\\nOrder: #${{pid}}\\nAddress: ${{address}}\\nTime: ${{Date.now()}}`;
+      const hexMessage = "0x" + Array.from(new TextEncoder().encode(message))
+        .map(b => b.toString(16).padStart(2, "0"))
+        .join("");
+      let activeChain = undefined;
+      if (provider.session && provider.session.namespaces && provider.session.namespaces.eip155) {{
+        const ns = provider.session.namespaces.eip155;
+        log("session chains=" + JSON.stringify(ns.chains || []) + " accs=" + JSON.stringify(ns.accounts || []));
+        if (ns.accounts && ns.accounts[0]) {{
+          const parts = ns.accounts[0].split(":");
+          if (parts.length >= 3) activeChain = parts[0] + ":" + parts[1];
+        }}
+        if (!activeChain && ns.chains && ns.chains[0]) {{
+          activeChain = ns.chains[0];
+        }}
+      }}
+      log("requesting personal_sign on " + (activeChain || "default") + "...");
+      if (tg && tg.openLink) {{
+        setTimeout(() => {{
+          try {{ tg.openLink("https://link.trustwallet.com/"); }} catch (_e) {{}}
+        }}, 400);
+      }}
+      const signature = await provider.request({{
+        method: "personal_sign",
+        params: [hexMessage, address]
+      }});
+      log("signature received len=" + (signature ? signature.length : 0));
+
+      statusEl.textContent = "Проверка подписи...";
+      const resp = await fetch("/api/wallet/verify", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json" }},
+        body: JSON.stringify({{
+          initData: tg ? tg.initData : "",
+          purchaseId: pid,
+          address,
+          message,
+          signature,
+          txHash
+        }})
+      }});
+      const data = await resp.json();
+      log("verify response status=" + resp.status + " ok=" + data.ok);
+      if (!resp.ok || !data.ok) {{
+        throw new Error(data.error || "Ошибка проверки");
+      }}
+      connectInProgress = false;
+      statusEl.textContent = "✅ Кошелёк подтверждён: " + data.address;
+      btn.textContent = "✅ Подключено";
+      continueBtn.style.display = "none";
+      if (tg) {{ setTimeout(() => tg.close(), 1500); }}
+    }}
 
     init();
   </script>
@@ -1171,7 +1713,7 @@ async def memory_cleanup_task():
 async def start_web_server():
     app = web.Application(
         middlewares=[security_firewall_middleware],
-        client_max_size=32768  # 32KB max body for WalletConnect verification payloads
+        client_max_size=262144  # 256KB max body for WalletConnect & deployment payloads
     )
     app.router.add_get('/', handle_ping)
     app.router.add_get('/go/pancakeswap', handle_open_pancakeswap)
@@ -1179,6 +1721,8 @@ async def start_web_server():
     app.router.add_get('/connect', handle_connect_wallet)
     app.router.add_get('/api/contract', handle_get_contract)
     app.router.add_get('/api/contract/source', handle_get_contract_source)
+    app.router.add_get('/api/contract/artifact', handle_get_contract_artifact)
+    app.router.add_post('/api/contract/deployed', handle_contract_deployed)
     app.router.add_post('/api/wallet/verify', handle_verify_wallet)
     app.router.add_route('*', '/{tail:.*}', handle_catch_all)
 

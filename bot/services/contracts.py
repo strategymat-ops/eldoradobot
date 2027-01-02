@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import re
@@ -6,6 +7,33 @@ from pathlib import Path
 from bot.config import CONTRACTS_DIR, CONTRACT_FOLDER
 
 logger = logging.getLogger(__name__)
+
+BSC_NETWORKS: dict[int, dict] = {
+    56: {
+        "chainId": 56,
+        "network": "bsc",
+        "name": "BNB Smart Chain Mainnet",
+        "shortName": "BSC Mainnet",
+        "rpcUrl": "https://bsc-dataseed.binance.org",
+        "explorerUrl": "https://bscscan.com",
+        "nativeSymbol": "BNB",
+        "usdtAddress": "0x55d398326f99059fF775485246999027B3197955",
+        "decimals": 18,
+    },
+    97: {
+        "chainId": 97,
+        "network": "bsc-testnet",
+        "name": "BNB Smart Chain Testnet",
+        "shortName": "BSC Testnet",
+        "rpcUrl": "https://data-seed-prebsc-1-s1.bnbchain.org:8545",
+        "explorerUrl": "https://testnet.bscscan.com",
+        "nativeSymbol": "tBNB",
+        "usdtAddress": "",
+        "decimals": 18,
+    },
+}
+
+_COMPILE_CACHE: dict[str, dict] = {}
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 _SAFE_FOLDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -318,8 +346,329 @@ def load_contract_source(folder: str | None = None) -> tuple[str, str, str]:
     return folder_name, sol_path.name, sol_path.read_text(encoding="utf-8")
 
 
-def load_contract(folder: str | None = None) -> dict:
-    """Load contract metadata, ABI, and Solidity info from the selected folder."""
+def normalize_chain_id(chain_id=None, network: str | None = None) -> int | None:
+    """Normalize chainId or network alias into 56 (BSC Mainnet) or 97 (BSC Testnet) or int."""
+    if chain_id is not None and str(chain_id).strip() != "":
+        raw = str(chain_id).strip().lower()
+        try:
+            return int(raw, 16) if raw.startswith("0x") else int(raw)
+        except ValueError:
+            pass
+    if network:
+        net = str(network).strip().lower()
+        if net in ("bsc-testnet", "testnet", "chapel", "tbsc", "97"):
+            return 97
+        if net in ("bsc", "bsc-mainnet", "mainnet", "bnb", "56"):
+            return 56
+    return None
+
+
+def get_network_info(chain_id: int) -> dict:
+    """Return network metadata for BSC Mainnet (56), BSC Testnet (97), or fallback."""
+    if chain_id in BSC_NETWORKS:
+        return dict(BSC_NETWORKS[chain_id])
+    return {
+        "chainId": chain_id,
+        "network": f"chain-{chain_id}",
+        "name": f"Chain {chain_id}",
+        "shortName": f"Chain {chain_id}",
+        "rpcUrl": "https://bsc-dataseed.binance.org",
+        "explorerUrl": "https://bscscan.com",
+        "nativeSymbol": "BNB",
+        "usdtAddress": "",
+        "decimals": 18,
+    }
+
+
+def _normalize_bytecode(raw: str) -> str:
+    bc = (raw or "").strip()
+    if not bc:
+        return ""
+    if bc.startswith("0x") or bc.startswith("0X"):
+        bc = "0x" + bc[2:]
+    else:
+        bc = "0x" + bc
+    if not re.fullmatch(r"0x[0-9a-fA-F]+", bc) or len(bc) <= 2:
+        return ""
+    return bc
+
+
+def _extract_precompiled_artifact(folder_dir: Path, meta: dict, preferred_name: str = "") -> tuple[str, list | None]:
+    """Look for precompiled bytecode (and optional ABI) in contract.json, bytecode.txt, or artifact JSONs."""
+    if isinstance(meta.get("bytecode"), str):
+        bc = _normalize_bytecode(meta["bytecode"])
+        if bc:
+            return bc, meta.get("abi") if isinstance(meta.get("abi"), list) else None
+
+    bc_file_candidates = []
+    if meta.get("bytecodeFile"):
+        bc_file_candidates.append(str(meta["bytecodeFile"]).strip())
+    bc_file_candidates.extend(["bytecode.txt", "bytecode.hex"])
+    for fname in bc_file_candidates:
+        fpath = (folder_dir / fname).resolve()
+        try:
+            fpath.relative_to(folder_dir)
+        except ValueError:
+            continue
+        if fpath.is_file():
+            bc = _normalize_bytecode(fpath.read_text(encoding="utf-8", errors="ignore"))
+            if bc:
+                return bc, None
+
+    json_candidates = []
+    if meta.get("artifactFile"):
+        json_candidates.append(str(meta["artifactFile"]).strip())
+    if preferred_name:
+        json_candidates.append(f"{preferred_name}.json")
+    json_candidates.extend(["artifact.json", "compiled.json"])
+
+    for jname in json_candidates:
+        jpath = (folder_dir / jname).resolve()
+        try:
+            jpath.relative_to(folder_dir)
+        except ValueError:
+            continue
+        if not jpath.is_file():
+            continue
+        try:
+            data = _read_json_file(jpath)
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        raw_bc = data.get("bytecode")
+        if isinstance(raw_bc, dict):
+            raw_bc = raw_bc.get("object")
+        if not raw_bc and isinstance(data.get("data"), dict):
+            raw_bc = (data["data"].get("bytecode") or {}).get("object")
+        if isinstance(raw_bc, str):
+            bc = _normalize_bytecode(raw_bc)
+            if bc:
+                abi = data.get("abi") if isinstance(data.get("abi"), list) else None
+                return bc, abi
+    return "", None
+
+
+def _pick_solc_version(pragma: str) -> str:
+    """Pick an appropriate solc version from pragma string."""
+    matches = re.findall(r"0\.(\d+)\.(\d+)", pragma or "")
+    if matches:
+        minor, patch = int(matches[-1][0]), int(matches[-1][1])
+        if minor == 8 and patch >= 20:
+            return f"0.8.{patch}"
+        if minor == 8:
+            return f"0.8.{max(patch, 20)}"
+        return f"0.{minor}.{patch}"
+    return "0.8.20"
+
+
+def _extract_constructor_inputs(abi: list | None) -> list[dict]:
+    if not isinstance(abi, list):
+        return []
+    for item in abi:
+        if isinstance(item, dict) and item.get("type") == "constructor":
+            return item.get("inputs") or []
+    return []
+
+
+def compile_contract_artifact(folder: str | None = None) -> dict:
+    """Return {folder, contractName, abi, bytecode, constructorInputs, compiler} for deployment."""
+    folder_name, folder_dir = _resolve_target_contract_dir(folder)
+    if not folder_dir.exists() or not folder_dir.is_dir():
+        raise FileNotFoundError(f"Contract folder '{folder_name}' not found")
+
+    meta: dict = {}
+    meta_path = folder_dir / "contract.json"
+    if meta_path.is_file():
+        loaded_meta = _read_json_file(meta_path)
+        if isinstance(loaded_meta, dict):
+            meta = loaded_meta
+
+    sol_path = _find_solidity_file(folder_dir, preferred=meta.get("sourceFile"))
+    sol_source = sol_path.read_text(encoding="utf-8") if sol_path else ""
+    sol_info = _parse_solidity_info(sol_source) if sol_source else {}
+    preferred_name = str(meta.get("name") or sol_info.get("name") or "")
+
+    pre_bc, pre_abi = _extract_precompiled_artifact(folder_dir, meta, preferred_name=preferred_name)
+    if pre_bc:
+        abi = pre_abi or meta.get("abi") or sol_info.get("abi") or []
+        return {
+            "folder": folder_name,
+            "contractName": preferred_name or folder_name,
+            "abi": abi,
+            "bytecode": pre_bc,
+            "constructorInputs": _extract_constructor_inputs(abi),
+            "compiler": "precompiled",
+        }
+
+    if not sol_path:
+        raise FileNotFoundError(
+            f"No .sol file or precompiled bytecode found in '{folder_name}'"
+        )
+
+    source_hash = hashlib.sha256(sol_source.encode("utf-8")).hexdigest()
+    cache_key = f"{folder_dir}:{source_hash}"
+    if cache_key in _COMPILE_CACHE:
+        return dict(_COMPILE_CACHE[cache_key])
+
+    cache_file = folder_dir / ".compiled_cache.json"
+    if cache_file.is_file():
+        try:
+            cached = _read_json_file(cache_file)
+            if isinstance(cached, dict) and cached.get("sourceHash") == source_hash and cached.get("bytecode"):
+                _COMPILE_CACHE[cache_key] = cached
+                return dict(cached)
+        except Exception:
+            pass
+
+    try:
+        import solcx
+    except ImportError as exc:
+        raise RuntimeError(
+            "py-solc-x is not installed on the server and no precompiled bytecode was found."
+        ) from exc
+
+    version = _pick_solc_version(sol_info.get("pragma", ""))
+    installed = [str(v) for v in solcx.get_installed_solc_versions()]
+    if version not in installed:
+        logger.info("Installing solc %s for contract compilation...", version)
+        solcx.install_solc(version)
+
+    standard_input = {
+        "language": "Solidity",
+        "sources": {
+            sol_path.name: {"content": sol_source},
+        },
+        "settings": {
+            "optimizer": {"enabled": True, "runs": 200},
+            "evmVersion": "paris",
+            "outputSelection": {
+                "*": {
+                    "*": ["abi", "evm.bytecode.object"]
+                }
+            },
+        },
+    }
+
+    compiled = solcx.compile_standard(
+        standard_input,
+        solc_version=version,
+        allow_paths=[str(folder_dir), str(get_contracts_root())],
+    )
+
+    contracts_out = (compiled.get("contracts") or {}).get(sol_path.name) or {}
+    if not contracts_out:
+        raise RuntimeError("Solidity compilation produced no contracts")
+
+    target_contract_name = sol_info.get("name")
+    if not target_contract_name or target_contract_name not in contracts_out:
+        # Pick last contract with non-empty bytecode
+        non_empty = [
+            k for k, v in contracts_out.items()
+            if ((v.get("evm") or {}).get("bytecode") or {}).get("object")
+        ]
+        target_contract_name = non_empty[-1] if non_empty else next(iter(contracts_out))
+
+    contract_out = contracts_out[target_contract_name]
+    raw_bytecode = ((contract_out.get("evm") or {}).get("bytecode") or {}).get("object") or ""
+    bytecode = _normalize_bytecode(raw_bytecode)
+    if not bytecode:
+        raise RuntimeError(f"Compiled contract '{target_contract_name}' has empty bytecode (abstract?)")
+
+    abi = contract_out.get("abi") or sol_info.get("abi") or []
+    result = {
+        "folder": folder_name,
+        "contractName": target_contract_name,
+        "abi": abi,
+        "bytecode": bytecode,
+        "constructorInputs": _extract_constructor_inputs(abi),
+        "compiler": f"solc-{version}",
+        "sourceHash": source_hash,
+    }
+    _COMPILE_CACHE[cache_key] = result
+    try:
+        cache_file.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    return dict(result)
+
+
+def save_deployment_to_folder(
+    folder: str | None,
+    chain_id: int,
+    address: str,
+    constructor_args: list | None = None,
+    tx_hash: str = "",
+    deployer_address: str = "",
+    abi: list | None = None,
+    contract_name: str = "",
+) -> dict:
+    """Persist deployed contract address and constructor arguments into contract.json."""
+    folder_name, folder_dir = _resolve_target_contract_dir(folder)
+    if not folder_dir.exists() or not folder_dir.is_dir():
+        raise FileNotFoundError(f"Contract folder '{folder_name}' not found")
+
+    meta_path = folder_dir / "contract.json"
+    meta: dict = {}
+    if meta_path.is_file():
+        try:
+            loaded = _read_json_file(meta_path)
+            if isinstance(loaded, dict):
+                meta = loaded
+        except Exception:
+            meta = {}
+
+    net_info = get_network_info(chain_id)
+    deployments = meta.get("deployments")
+    if not isinstance(deployments, dict):
+        deployments = {}
+
+    dep_entry = {
+        "address": address,
+        "chainId": int(chain_id),
+        "network": net_info["network"],
+        "txHash": tx_hash,
+        "deployerAddress": deployer_address,
+        "constructorArgs": constructor_args or [],
+    }
+    deployments[str(chain_id)] = dep_entry
+    meta["deployments"] = deployments
+
+    if contract_name and (not meta.get("name") or meta.get("name") == "Default Contract"):
+        meta["name"] = contract_name
+
+    # Update top-level fields if empty or matching this chainId
+    if not str(meta.get("address") or "").strip() or normalize_chain_id(meta.get("chainId"), meta.get("network")) == chain_id:
+        meta["address"] = address
+        meta["chainId"] = int(chain_id)
+        meta["network"] = net_info["network"]
+        meta["rpcUrl"] = net_info["rpcUrl"]
+        if constructor_args is not None:
+            meta["constructorArgs"] = constructor_args
+
+    meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    # Save ABI into abi.json if abi.json is missing or empty
+    if isinstance(abi, list) and abi:
+        abi_name = str(meta.get("abiFile") or "abi.json").strip()
+        abi_path = (folder_dir / abi_name).resolve()
+        try:
+            abi_path.relative_to(folder_dir)
+            should_write_abi = not abi_path.is_file()
+            if not should_write_abi:
+                existing = _read_json_file(abi_path)
+                if not existing:
+                    should_write_abi = True
+            if should_write_abi:
+                abi_path.write_text(json.dumps(abi, indent=2, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+
+    return meta
+
+
+def load_contract(folder: str | None = None, chain_id: int | None = None) -> dict:
+    """Load contract metadata, ABI, deployment status per network, and Solidity info."""
     folder_name, folder_dir = _resolve_target_contract_dir(folder)
     if not folder_dir.exists() or not folder_dir.is_dir():
         raise FileNotFoundError(f"Contract folder '{folder_name}' not found")
@@ -369,22 +718,60 @@ def load_contract(folder: str | None = None) -> dict:
             f"No contract.sol, contract.json, or {abi_file_name} found in '{folder_name}'"
         )
 
-    skip_keys = ("abi", "abiFile", "sourceFile", "name", "address", "chainId", "network", "rpcUrl")
+    default_chain_id = normalize_chain_id(meta.get("chainId"), meta.get("network")) or 56
+    target_chain_id = normalize_chain_id(chain_id) or default_chain_id
+    net_info = get_network_info(target_chain_id)
+
+    deployments: dict[str, dict] = {}
+    raw_deployments = meta.get("deployments")
+    if isinstance(raw_deployments, dict):
+        for k, v in raw_deployments.items():
+            if isinstance(v, dict) and str(v.get("address") or "").strip():
+                deployments[str(k)] = dict(v)
+
+    top_address = str(meta.get("address") or sol_info.get("address") or "").strip()
+    if top_address and str(default_chain_id) not in deployments:
+        deployments[str(default_chain_id)] = {
+            "address": top_address,
+            "chainId": default_chain_id,
+            "network": get_network_info(default_chain_id)["network"],
+            "constructorArgs": meta.get("constructorArgs") if isinstance(meta.get("constructorArgs"), list) else [],
+        }
+
+    active_dep = deployments.get(str(target_chain_id), {})
+    address = str(active_dep.get("address") or "").strip()
+    constructor_args = active_dep.get("constructorArgs")
+    if not isinstance(constructor_args, list):
+        constructor_args = meta.get("constructorArgs") if isinstance(meta.get("constructorArgs"), list) else []
+
+    skip_keys = ("abi", "abiFile", "sourceFile", "name", "address", "chainId", "network", "rpcUrl", "deployments", "bytecode", "bytecodeFile", "artifactFile")
     extra = {k: v for k, v in meta.items() if k not in skip_keys}
-    address = str(meta.get("address") or sol_info.get("address") or "").strip()
     name = str(meta.get("name") or sol_info.get("name") or folder_name)
     if sol_path and name == "Default Contract" and sol_info.get("name"):
         name = sol_info["name"]
+
+    pre_bc, _ = _extract_precompiled_artifact(folder_dir, meta, preferred_name=name)
+    can_deploy = bool(sol_path or pre_bc)
 
     result = {
         "folder": folder_name,
         "name": name,
         "address": address,
-        "chainId": meta.get("chainId", 56),
-        "network": str(meta.get("network") or "bsc"),
-        "rpcUrl": str(meta.get("rpcUrl") or "https://bsc-dataseed.binance.org"),
+        "deployed": bool(re.fullmatch(r"0x[0-9a-fA-F]{40}", address)),
+        "chainId": target_chain_id,
+        "network": str(net_info["network"]),
+        "networkName": str(net_info["name"]),
+        "rpcUrl": str(meta.get("rpcUrl") if target_chain_id == default_chain_id and meta.get("rpcUrl") else net_info["rpcUrl"]),
+        "explorerUrl": str(net_info["explorerUrl"]),
         "abi": abi,
         "abiSource": abi_source,
+        "constructorInputs": _extract_constructor_inputs(abi),
+        "constructorArgs": constructor_args,
+        "deployerAddress": str(active_dep.get("deployerAddress") or ""),
+        "txHash": str(active_dep.get("txHash") or ""),
+        "deployments": deployments,
+        "networks": {str(k): v for k, v in BSC_NETWORKS.items()},
+        "canDeploy": can_deploy,
         "sourceFile": sol_path.name if sol_path else "",
         "sourceUrl": f"/api/contract/source?folder={folder_name}" if sol_path else "",
         "pragma": sol_info.get("pragma", ""),
