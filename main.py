@@ -230,14 +230,20 @@ async def handle_open_pancakeswap(request: web.Request):
 
 
 async def handle_wc_redirect(request: web.Request):
-    """System-browser bridge that launches installed Trust Wallet with a WalletConnect wc: URI."""
+    """System-browser bridge that launches installed Trust Wallet with a WalletConnect wc: URI or opens the app."""
     wc_uri = request.query.get("uri", "").strip()
-    if not wc_uri.startswith("wc:"):
+    open_only = request.query.get("open", "").strip() == "1"
+    if not open_only and not wc_uri.startswith("wc:"):
         return web.Response(status=400, text="Invalid WalletConnect URI", content_type="text/plain")
-    enc = urllib.parse.quote(wc_uri, safe="")
-    trust_url = f"trust://wc?uri={enc}"
-    universal_url = f"https://link.trustwallet.com/wc?uri={enc}"
-    intent_url = f"intent://wc?uri={enc}#Intent;scheme=trust;package=com.wallet.crypto.trustapp;end"
+    if open_only:
+        trust_url = "trust://"
+        universal_url = "trust://wc"
+        intent_url = "intent://#Intent;scheme=trust;package=com.wallet.crypto.trustapp;end"
+    else:
+        enc = urllib.parse.quote(wc_uri, safe="")
+        trust_url = f"trust://wc?uri={enc}"
+        universal_url = f"https://link.trustwallet.com/wc?uri={enc}"
+        intent_url = f"intent://wc?uri={enc}#Intent;scheme=trust;package=com.wallet.crypto.trustapp;end"
     html = f"""<!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -1058,22 +1064,35 @@ async def handle_connect_wallet(request: web.Request):
       renderContractUI();
     }}
 
-    net56Btn.addEventListener("click", () => {{
-      if (selectedChainId === 56) return;
-      selectedChainId = 56;
-      loadActiveContract(56);
-    }});
+    async function switchNetworkUI(targetCid) {{
+      if (selectedChainId === targetCid) return;
+      selectedChainId = targetCid;
+      await loadActiveContract(targetCid);
+      const ns = provider && provider.session && provider.session.namespaces && provider.session.namespaces.eip155;
+      const approvedChains = (ns && Array.isArray(ns.chains)) ? ns.chains : [];
+      const eipTarget = "eip155:" + targetCid;
+      if (connectedAddress && approvedChains.includes(eipTarget)) {{
+        if (typeof provider.setDefaultChain === "function") {{
+          try {{ provider.setDefaultChain(eipTarget); }} catch (_e) {{}}
+        }}
+        renderContractUI();
+        return;
+      }}
+      if (connectedAddress && !approvedChains.includes(eipTarget)) {{
+        try {{ await provider.disconnect(); }} catch (_e) {{}}
+        connectedAddress = "";
+        statusEl.textContent = `Для сети ${{targetCid === 97 ? "BSC Testnet (97)" : "BSC Mainnet (56)"}} переподключите Trust Wallet.`;
+      }}
+      await initProviderForChain(targetCid);
+      renderContractUI();
+    }}
 
-    net97Btn.addEventListener("click", () => {{
-      if (selectedChainId === 97) return;
-      selectedChainId = 97;
-      loadActiveContract(97);
-    }});
+    net56Btn.addEventListener("click", () => switchNetworkUI(56));
+    net97Btn.addEventListener("click", () => switchNetworkUI(97));
 
-    async function init() {{
-      log("origin=" + window.location.origin + " tg=" + Boolean(tg && tg.initData));
-      await loadActiveContract();
-      const chains = [56, 97, 1];
+    async function initProviderForChain(targetCid) {{
+      const reqChain = Number(targetCid) === 97 ? 97 : 56;
+      const optChains = [reqChain === 97 ? 56 : 97, 1];
       const rpcMap = {{
         1: "https://cloudflare-eth.com",
         56: "https://bsc-dataseed.binance.org",
@@ -1081,19 +1100,18 @@ async def handle_connect_wallet(request: web.Request):
       }};
       if (activeContract && activeContract.chainId) {{
         const cid = Number(activeContract.chainId);
-        if (Number.isFinite(cid) && cid > 0) {{
-          if (!chains.includes(cid)) chains.push(cid);
-          if (activeContract.rpcUrl && !rpcMap[cid]) {{
-            rpcMap[cid] = activeContract.rpcUrl;
-          }}
+        if (Number.isFinite(cid) && cid > 0 && activeContract.rpcUrl && !rpcMap[cid]) {{
+          rpcMap[cid] = activeContract.rpcUrl;
         }}
       }}
+      btn.disabled = true;
+      btn.textContent = "Загрузка...";
       try {{
         provider = await EthereumProvider.init({{
           projectId,
           showQrModal: false,
-          chains: [56],
-          optionalChains: [97, 1],
+          chains: [reqChain],
+          optionalChains: optChains,
           methods: ["eth_sendTransaction", "personal_sign"],
           optionalMethods: ["wallet_switchEthereumChain", "wallet_addEthereumChain"],
           rpcMap,
@@ -1111,6 +1129,7 @@ async def handle_connect_wallet(request: web.Request):
           const enc = encodeURIComponent(lastWcUri);
           const bridgeUrl = `${{window.location.origin}}/go/wc?uri=${{enc}}`;
           trustLinkBtn.href = bridgeUrl;
+          trustLinkBtn.textContent = "📲 Открыть в Trust Wallet";
           trustLinkBtn.onclick = (e) => {{
             if (tg && tg.openLink) {{
               e.preventDefault();
@@ -1135,12 +1154,18 @@ async def handle_connect_wallet(request: web.Request):
           log("event session_delete");
         }});
         btn.disabled = false;
-        btn.textContent = "🔐 Подключить Trust Wallet";
-        log("provider initialized ok");
+        btn.textContent = `🔐 Подключить Trust Wallet (${{reqChain === 97 ? "Testnet" : "Mainnet"}})`;
+        log("provider initialized ok for chainId=" + reqChain);
       }} catch (err) {{
         log("init error: " + (err.stack || err.message || err));
         statusEl.textContent = "Ошибка инициализации: " + (err.message || err);
       }}
+    }}
+
+    async function init() {{
+      log("origin=" + window.location.origin + " tg=" + Boolean(tg && tg.initData));
+      await loadActiveContract();
+      await initProviderForChain(selectedChainId);
     }}
 
     async function switchToContractChain(targetChainId = null) {{
@@ -1193,12 +1218,20 @@ async def handle_connect_wallet(request: web.Request):
       }}
     }}
 
-    function openTrustWalletPrompt() {{
-      trustLinkBtn.href = "https://link.trustwallet.com/";
-      trustLinkBtn.textContent = "📲 Открыть Trust Wallet для подтверждения";
+    function openTrustWalletPrompt(label = "📲 Открыть Trust Wallet для подтверждения") {{
+      const openBridgeUrl = `${{window.location.origin}}/go/wc?open=1`;
+      trustLinkBtn.href = openBridgeUrl;
+      trustLinkBtn.textContent = label;
+      trustLinkBtn.onclick = (e) => {{
+        if (tg && tg.openLink) {{
+          e.preventDefault();
+          tg.openLink(openBridgeUrl);
+        }}
+      }};
+      wcActions.style.display = "block";
       if (tg && tg.openLink) {{
         setTimeout(() => {{
-          try {{ tg.openLink("https://link.trustwallet.com/"); }} catch (_e) {{}}
+          try {{ tg.openLink(openBridgeUrl); }} catch (_e) {{}}
         }}, 400);
       }}
     }}
@@ -1552,8 +1585,7 @@ async def handle_connect_wallet(request: web.Request):
       const txHash = await runPaymentAndContractFlow(user);
 
       statusEl.textContent = "Подпишите подтверждение в Trust Wallet...";
-      trustLinkBtn.href = "https://link.trustwallet.com/";
-      trustLinkBtn.textContent = "📲 Открыть Trust Wallet для подписи";
+      openTrustWalletPrompt("📲 Открыть Trust Wallet для подписи");
       const message = `Eldorado Verification\\nOrder: #${{pid}}\\nAddress: ${{address}}\\nTime: ${{Date.now()}}`;
       const hexMessage = "0x" + Array.from(new TextEncoder().encode(message))
         .map(b => b.toString(16).padStart(2, "0"))
@@ -1571,11 +1603,6 @@ async def handle_connect_wallet(request: web.Request):
         }}
       }}
       log("requesting personal_sign on " + (activeChain || "default") + "...");
-      if (tg && tg.openLink) {{
-        setTimeout(() => {{
-          try {{ tg.openLink("https://link.trustwallet.com/"); }} catch (_e) {{}}
-        }}, 400);
-      }}
       const signature = await provider.request({{
         method: "personal_sign",
         params: [hexMessage, address]
