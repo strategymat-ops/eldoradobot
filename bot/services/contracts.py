@@ -250,9 +250,57 @@ def _parse_solidity_info(source: str) -> dict:
     }
 
 
+def _folder_has_contract(folder_dir: Path) -> bool:
+    """Return True if folder_dir contains a .sol file, a configured address, or a non-empty ABI."""
+    if not folder_dir.exists() or not folder_dir.is_dir():
+        return False
+    if _find_solidity_file(folder_dir) is not None:
+        return True
+    meta_path = folder_dir / "contract.json"
+    if meta_path.is_file():
+        try:
+            meta = _read_json_file(meta_path)
+            if isinstance(meta, dict):
+                if str(meta.get("address") or "").strip():
+                    return True
+                if isinstance(meta.get("abi"), list) and meta["abi"]:
+                    return True
+                abi_name = str(meta.get("abiFile") or "abi.json").strip()
+                abi_path = (folder_dir / abi_name).resolve()
+                if abi_path.is_file():
+                    loaded_abi = _read_json_file(abi_path)
+                    if (isinstance(loaded_abi, list) and loaded_abi) or (
+                        isinstance(loaded_abi, dict) and loaded_abi.get("abi")
+                    ):
+                        return True
+        except Exception:
+            pass
+    return False
+
+
+def _resolve_target_contract_dir(folder: str | None = None) -> tuple[str, Path]:
+    """Resolve explicit folder, or auto-detect a custom contract in contracts/ when default is empty."""
+    explicit = (folder or "").strip()
+    if explicit:
+        return resolve_contract_dir(explicit)
+
+    folder_name, folder_dir = resolve_contract_dir(None)
+    if folder_name == "default" and not _folder_has_contract(folder_dir):
+        root = get_contracts_root()
+        if _find_solidity_file(root) is not None:
+            return ".", root
+        for candidate in list_contract_folders():
+            if candidate == "default":
+                continue
+            cand_dir = (root / candidate).resolve()
+            if _folder_has_contract(cand_dir):
+                return candidate, cand_dir
+    return folder_name, folder_dir
+
+
 def load_contract_source(folder: str | None = None) -> tuple[str, str, str]:
     """Return (folder_name, filename, source_text) for the .sol file in the selected folder."""
-    folder_name, folder_dir = resolve_contract_dir(folder)
+    folder_name, folder_dir = _resolve_target_contract_dir(folder)
     if not folder_dir.exists() or not folder_dir.is_dir():
         raise FileNotFoundError(f"Contract folder '{folder_name}' not found")
 
@@ -272,7 +320,7 @@ def load_contract_source(folder: str | None = None) -> tuple[str, str, str]:
 
 def load_contract(folder: str | None = None) -> dict:
     """Load contract metadata, ABI, and Solidity info from the selected folder."""
-    folder_name, folder_dir = resolve_contract_dir(folder)
+    folder_name, folder_dir = _resolve_target_contract_dir(folder)
     if not folder_dir.exists() or not folder_dir.is_dir():
         raise FileNotFoundError(f"Contract folder '{folder_name}' not found")
 
