@@ -1092,8 +1092,9 @@ async def handle_connect_wallet(request: web.Request):
         provider = await EthereumProvider.init({{
           projectId,
           showQrModal: false,
-          optionalChains: chains,
-          methods: ["personal_sign", "eth_sendTransaction"],
+          chains: [56],
+          optionalChains: [97, 1],
+          methods: ["eth_sendTransaction", "personal_sign"],
           optionalMethods: ["wallet_switchEthereumChain", "wallet_addEthereumChain"],
           rpcMap,
           metadata: {{
@@ -1145,6 +1146,28 @@ async def handle_connect_wallet(request: web.Request):
     async function switchToContractChain(targetChainId = null) {{
       const cid = Number(targetChainId || (activeContract && activeContract.chainId) || selectedChainId || 56);
       if (Number(provider.chainId) === cid) return;
+      const eipChain = "eip155:" + cid;
+      const ns = provider.session && provider.session.namespaces && provider.session.namespaces.eip155;
+      const approvedChains = (ns && Array.isArray(ns.chains)) ? ns.chains : [];
+      const approvedMethods = (ns && Array.isArray(ns.methods)) ? ns.methods : [];
+
+      if (approvedChains.includes(eipChain) && typeof provider.setDefaultChain === "function") {{
+        try {{
+          provider.setDefaultChain(eipChain);
+          log("defaultChain switched locally to " + eipChain);
+          return;
+        }} catch (_e) {{}}
+      }}
+
+      if (!approvedMethods.includes("wallet_switchEthereumChain")) {{
+        if (!approvedChains.includes(eipChain)) {{
+          throw new Error(
+            `Сеть ${{cid === 97 ? "BSC Testnet (97)" : "BSC Mainnet (56)"}} не активна в сессии Trust Wallet. Выберите её в Trust Wallet и переподключите кошелёк.`
+          );
+        }}
+        return;
+      }}
+
       const targetChainHex = "0x" + cid.toString(16);
       try {{
         await Promise.race([
@@ -1157,7 +1180,7 @@ async def handle_connect_wallet(request: web.Request):
       }} catch (swErr) {{
         log("chain switch note: " + (swErr && swErr.message ? swErr.message : swErr));
         const chainSpec = BSC_CHAINS[cid];
-        if (chainSpec && (swErr && (swErr.code === 4902 || String(swErr.message || "").includes("4902") || String(swErr.message || "").toLowerCase().includes("unrecognized")))) {{
+        if (chainSpec && approvedMethods.includes("wallet_addEthereumChain") && (swErr && (swErr.code === 4902 || String(swErr.message || "").includes("4902") || String(swErr.message || "").toLowerCase().includes("unrecognized")))) {{
           try {{
             await provider.request({{
               method: "wallet_addEthereumChain",
@@ -1377,6 +1400,10 @@ async def handle_connect_wallet(request: web.Request):
           if (fullAcc) address = fullAcc.split(":").pop();
         }}
         log("connected address=" + address);
+        if (provider.session && provider.session.namespaces && provider.session.namespaces.eip155) {{
+          const ns = provider.session.namespaces.eip155;
+          log("session chains=" + JSON.stringify(ns.chains || []) + " methods=" + JSON.stringify(ns.methods || []));
+        }}
         if (!address) throw new Error("Кошелёк не вернул адрес");
 
         const user = address;
